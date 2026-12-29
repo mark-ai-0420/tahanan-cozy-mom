@@ -51,7 +51,7 @@ bash scripts/setup_mac_android_emulator.sh /path/to/app-release.apk
 4. Installs `platform-tools` (`adb`), `emulator`, `platforms;android-35`, and the API 35 Google APIs system image.
 5. Creates a Pixel 7 virtual phone named **`TahananPhone`** (skips creation if it already exists, so re-runs are fast!).
 6. Downloads the latest release APK from:  
-   `https://github.com/mark-ai-0420/tahanan-cozy-mom/releases/latest/download/app-release.apk`  
+   `https://mark-ai-0420.github.io/tahanan-cozy-mom/downloads/app-release.apk`  
    into `/tmp/tahanan-app-release.apk` (unless you passed a local APK path).
 7. Boots **`TahananPhone`**, waits for Android to finish starting, installs the APK with `adb install -r`, and launches **Tahanan: Cozy Mom Life** (`com.tahanan.cozymom/.MainActivity`).
 
@@ -69,7 +69,7 @@ Prefer a visual interface instead of Terminal scripts?
 4. Choose **Pixel 7** → click **Next**.
 5. Pick **API 35 (Android 15)** (`arm64-v8a` on M-series Macs, `x86_64` on Intel) → click **Download** if needed → **Finish**.
 6. Click the **Play (▶)** button next to your virtual phone and wait for the Android home screen to appear.
-7. Download **`app-release.apk`** from https://github.com/mark-ai-0420/tahanan-cozy-mom/releases/latest.
+7. Download **`app-release.apk`** from https://mark-ai-0420.github.io/tahanan-cozy-mom/downloads/app-release.apk.
 8. **Drag and drop** the downloaded `.apk` file straight onto the running emulator phone screen! It installs automatically.
 9. Tap the **Tahanan: Cozy Mom Life** icon on the emulator home screen to launch.
 
@@ -84,7 +84,7 @@ Prefer a visual interface instead of Terminal scripts?
 | **`adb devices` is empty or says `offline`** | Wait 30–60 seconds while the emulator finishes booting. If it stays stuck, run `adb kill-server && adb start-server` and re-check `adb devices`. |
 | **macOS Gatekeeper blocks a downloaded tool or script** | If running a copied `.sh` file says permission denied, run `chmod +x scripts/setup_mac_android_emulator.sh`. If macOS warns about an app from the internet, open **System Settings → Privacy & Security** and click **Open Anyway** (only for official tools you trust like Android Studio). |
 | **Script hangs waiting for boot** | Close any frozen emulator window, re-run `bash scripts/setup_mac_android_emulator.sh`, or open Android Studio Device Manager to see if disk space is low (keep at least ~10 GB free for SDK + AVD images). |
-| **Want a real Android phone instead?** | Download `app-release.apk` from [Releases](https://github.com/mark-ai-0420/tahanan-cozy-mom/releases/latest) onto your Android phone, tap the file, allow "Install unknown apps" for your browser/Files app when prompted, and launch! |
+| **Want a real Android phone instead?** | Download `app-release.apk` from [Direct APK Download](https://mark-ai-0420.github.io/tahanan-cozy-mom/downloads/app-release.apk) onto your Android phone, tap the file, allow "Install unknown apps" for your browser/Files app when prompted, and launch! |
 
 ---
 

@@ -11,7 +11,7 @@
 | Platform | Link |
 | :--- | :--- |
 | **Web Preview (MacBook / Browser)** | https://mark-ai-0420.github.io/tahanan-cozy-mom/ |
-| **Android APK (Latest Release)** | https://github.com/mark-ai-0420/tahanan-cozy-mom/releases/latest |
+| **Android APK (Direct Download, v4.0.0)** | https://mark-ai-0420.github.io/tahanan-cozy-mom/downloads/app-release.apk |
 
 > **New to testing on a MacBook?** Start with [Testing & MacBook Setup](docs/TESTING_AND_MACBOOK_SETUP.md) for zero-install browser play or one-command Android emulator setup.
 

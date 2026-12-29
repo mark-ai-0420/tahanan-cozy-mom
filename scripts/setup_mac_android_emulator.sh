@@ -18,7 +18,7 @@ DEVICE_PROFILE="pixel_7"
 API_PLATFORM="platforms;android-35"
 APP_ID="com.tahanan.cozymom"
 MAIN_ACTIVITY="com.tahanan.cozymom/.MainActivity"
-APK_URL="https://github.com/mark-ai-0420/tahanan-cozy-mom/releases/latest/download/app-release.apk"
+APK_URL="https://mark-ai-0420.github.io/tahanan-cozy-mom/downloads/app-release.apk"
 DEFAULT_APK_DEST="/tmp/tahanan-app-release.apk"
 BOOT_TIMEOUT_SECONDS=180
 
