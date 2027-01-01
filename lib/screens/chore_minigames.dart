@@ -8,41 +8,50 @@ import 'package:tahanan_cozy_mom/rendering/character_painter.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
 import 'package:tahanan_cozy_mom/state/game_controller.dart';
 import 'package:tahanan_cozy_mom/widgets/cozy_widgets.dart';
+import 'package:tahanan_cozy_mom/widgets/item_artwork.dart';
 
-/// Interactive household chores list with Labahan 3-stage laundry & tap-to-sparkle mini-games.
+/// Interactive household chores list with Labahan 3-stage laundry & tap/swipe mini-games.
 class ChoresSheet extends StatefulWidget {
   const ChoresSheet({
     super.key,
     required this.controller,
     required this.audio,
     this.initialChore,
+    this.isDocked = false,
   });
 
   final GameController controller;
   final CozyAudioService audio;
   final ActiveChore? initialChore;
+  final bool isDocked;
 
   @override
   State<ChoresSheet> createState() => _ChoresSheetState();
 }
 
 class _ChoresSheetState extends State<ChoresSheet>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   ActiveChore? _activeChore;
   String? _completedSummary;
 
-  // Tap-to-sparkle state (tidy, sweep, dishes, harvest, waterPlants)
+  // Tap/swipe-to-sparkle state (tidy, sweep, dishes, harvest, waterPlants)
   final Set<int> _sparkledSpots = {};
+  int? _lastSparkleIndex;
 
   // Laundry 3-stage state
-  int _laundryStage = 0; // 0: sort, 1: wash spin, 2: fold
+  int _laundryStage = 0; // 0: sort, 1: wash spin/scrub, 2: fold
   final Set<int> _sortedItems = {};
   int _washTaps = 0;
   final Set<int> _foldedItems = {};
 
-  // Finite burst animation controller keeps Chore List pumpAndSettle-safe while
-  // animating watering pours, washer drum spins, clothesline sway, and sweeps.
+  // Swipe gesture accumulator for sweeping & batya scrubbing.
+  double _swipeAccum = 0.0;
+  double _dragDeltaX = 0.0;
+
+  // Finite burst animation controller (safe for pumpAndSettle on Chore List).
   late final AnimationController _actionAnim;
+  // Ambient motion controller ONLY runs while actively inside a mini-game!
+  late final AnimationController _ambientAnim;
   int _actionSeed = 0;
 
   @override
@@ -53,21 +62,49 @@ class _ChoresSheetState extends State<ChoresSheet>
       duration: const Duration(milliseconds: 780),
       value: 1.0,
     );
+    _ambientAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3600),
+    );
     final initial = widget.initialChore;
     if (initial != null && !initial.isCompleted) {
       _activeChore = initial;
+      _ambientAnim.repeat();
     }
   }
 
   @override
   void dispose() {
     _actionAnim.dispose();
+    _ambientAnim.dispose();
     super.dispose();
+  }
+
+  void _syncAmbientMotion() {
+    final shouldAnimate = _activeChore != null && _completedSummary == null;
+    if (shouldAnimate && !_ambientAnim.isAnimating) {
+      _ambientAnim.repeat();
+    } else if (!shouldAnimate && _ambientAnim.isAnimating) {
+      _ambientAnim.stop();
+    }
   }
 
   void _triggerActionAnim() {
     _actionSeed++;
     _actionAnim.forward(from: 0.0);
+  }
+
+  int _spotCountFor(ActiveChore chore, List<String> owned) {
+    if (chore.type == ChoreType.washDishes && owned.contains('dishwasher')) {
+      return 2;
+    }
+    return 4;
+  }
+
+  int _laundrySpinTarget(List<String> owned) {
+    final discount =
+        AppliancesCatalog.bestChoreDiscount(ChoreType.laundry, owned);
+    return discount >= 0.65 ? 1 : (discount >= 0.35 ? 2 : 3);
   }
 
   void _openChoreGame(ActiveChore chore) {
@@ -77,11 +114,15 @@ class _ChoresSheetState extends State<ChoresSheet>
       _activeChore = chore;
       _completedSummary = null;
       _sparkledSpots.clear();
+      _lastSparkleIndex = null;
       _laundryStage = 0;
       _sortedItems.clear();
       _washTaps = 0;
       _foldedItems.clear();
+      _swipeAccum = 0.0;
+      _dragDeltaX = 0.0;
     });
+    _syncAmbientMotion();
     _triggerActionAnim();
   }
 
@@ -101,6 +142,7 @@ class _ChoresSheetState extends State<ChoresSheet>
         _completedSummary =
             '+${chore.xpReward} XP  ·  +${formatPeso(chore.cashBonus)} bonus$extra';
       });
+      _syncAmbientMotion();
     }
   }
 
@@ -109,7 +151,35 @@ class _ChoresSheetState extends State<ChoresSheet>
     setState(() {
       _activeChore = null;
       _completedSummary = null;
+      _swipeAccum = 0.0;
+      _dragDeltaX = 0.0;
     });
+    _syncAmbientMotion();
+  }
+
+  void _sparkleSpot(ActiveChore chore, int idx, int totalSpots) {
+    if (_sparkledSpots.contains(idx)) return;
+    widget.audio.playTap();
+    setState(() {
+      _sparkledSpots.add(idx);
+      _lastSparkleIndex = idx;
+    });
+    _triggerActionAnim();
+    if (_sparkledSpots.length >= totalSpots) {
+      _finishChore(chore);
+    }
+  }
+
+  void _advanceWash(List<String> owned) {
+    final spinTarget = _laundrySpinTarget(owned);
+    widget.audio.playSimmer();
+    setState(() {
+      _washTaps++;
+      if (_washTaps >= spinTarget) {
+        _laundryStage = 2;
+      }
+    });
+    _triggerActionAnim();
   }
 
   @override
@@ -119,61 +189,93 @@ class _ChoresSheetState extends State<ChoresSheet>
       builder: (context, _) {
         final state = widget.controller.state;
         final active = _activeChore;
+        final hideTitle = widget.isDocked && active == null;
 
         return Material(
           color: CozyPalette.cream,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: widget.isDocked
+              ? BorderRadius.zero
+              : const BorderRadius.vertical(top: Radius.circular(26)),
           clipBehavior: Clip.antiAlias,
           child: SafeArea(
             top: false,
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 4),
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: CozyPalette.softBorder,
-                      borderRadius: BorderRadius.circular(999),
+                if (!widget.isDocked)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 4),
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: CozyPalette.softBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                  child: Row(
-                    children: [
-                      if (active != null)
-                        IconButton(
-                          icon: const Icon(
-                            Icons.arrow_back_rounded,
-                            color: CozyPalette.cocoaInk,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _backToList,
-                        ),
-                      Expanded(
-                        child: Text(
-                          active == null ? 'Household Chores' : active.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: CozyPalette.cocoaInk,
+                if (hideTitle)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: Row(
+                      children: [
+                        Text(
+                          '${state.chores.where((c) => !c.isCompleted).length} left today',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: CozyPalette.cocoaInk.withValues(alpha: 0.7),
                           ),
                         ),
-                      ),
-                      CozyPillBadge(
-                        label:
-                            '${state.momStats.energy.round()}/${state.momStats.maxEnergy.round()}⚡',
-                        backgroundColor:
-                            CozyPalette.warmAmber.withValues(alpha: 0.25),
-                        fontSize: 11,
-                      ),
-                    ],
+                        const Spacer(),
+                        CozyPillBadge(
+                          label:
+                              '${state.momStats.energy.round()}/${state.momStats.maxEnergy.round()}⚡',
+                          backgroundColor:
+                              CozyPalette.warmAmber.withValues(alpha: 0.25),
+                          fontSize: 11,
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                    child: Row(
+                      children: [
+                        if (active != null)
+                          IconButton(
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                            constraints: const BoxConstraints(
+                              minWidth: 40,
+                              minHeight: 40,
+                            ),
+                            onPressed: _backToList,
+                          ),
+                        Expanded(
+                          child: Text(
+                            active == null ? 'Household Chores' : active.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                          ),
+                        ),
+                        CozyPillBadge(
+                          label:
+                              '${state.momStats.energy.round()}/${state.momStats.maxEnergy.round()}⚡',
+                          backgroundColor:
+                              CozyPalette.warmAmber.withValues(alpha: 0.25),
+                          fontSize: 11,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
                 Expanded(
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 220),
@@ -197,6 +299,13 @@ class _ChoresSheetState extends State<ChoresSheet>
   Widget _buildChoreList(GameState state) {
     final owned = state.ownedApplianceIds;
     final hasRobo = AppliancesCatalog.hasAutoClean(owned);
+    final roboSpots = state.chores
+        .where(
+          (c) =>
+              !c.isCompleted &&
+              (c.type == ChoreType.sweepFloor || c.type == ChoreType.tidyToys),
+        )
+        .length;
     final washerDiscount =
         AppliancesCatalog.bestChoreDiscount(ChoreType.laundry, owned);
     final sweepDiscount =
@@ -219,7 +328,9 @@ class _ChoresSheetState extends State<ChoresSheet>
       );
     }
     if (dishDiscount > 0) {
-      perkLabels.add('Dishwasher: -${(dishDiscount * 100).round()}% energy');
+      perkLabels.add(
+        'Dishwasher: -${(dishDiscount * 100).round()}% energy · 2 quick loads',
+      );
     }
 
     return ListView(
@@ -252,19 +363,65 @@ class _ChoresSheetState extends State<ChoresSheet>
                 ),
                 if (hasRobo) ...[
                   const SizedBox(height: 8),
-                  CozyPrimaryButton(
-                    label: 'Run Robo-Walis Now',
-                    icon: Icons.smart_toy_rounded,
-                    compact: true,
-                    backgroundColor: CozyPalette.sage,
-                    onPressed: () {
-                      final cleaned = widget.controller.triggerRoboWalisPass();
-                      if (cleaned > 0) {
-                        widget.audio.playSuccess();
-                      } else {
-                        widget.audio.playTap();
-                      }
-                    },
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: roboSpots > 0
+                            ? () {
+                                final cleaned =
+                                    widget.controller.triggerRoboWalisPass();
+                                if (cleaned > 0) {
+                                  widget.audio.playSuccess();
+                                } else {
+                                  widget.audio.playTap();
+                                }
+                              }
+                            : null,
+                        icon: Icon(
+                          roboSpots > 0
+                              ? Icons.smart_toy_rounded
+                              : Icons.check_circle_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          roboSpots > 0 ? 'Run Robo-Walis Now' : 'All spotless!',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CozyPalette.sage,
+                          foregroundColor: CozyPalette.cardSurface,
+                          disabledBackgroundColor: CozyPalette.softBorder,
+                          disabledForegroundColor:
+                              CozyPalette.cocoaInk.withValues(alpha: 0.55),
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                      CozyPillBadge(
+                        label: roboSpots > 0
+                            ? 'Clean $roboSpots spot${roboSpots == 1 ? '' : 's'}'
+                            : 'All spotless!',
+                        backgroundColor: roboSpots > 0
+                            ? CozyPalette.butterYellow
+                            : CozyPalette.cardSurface,
+                        borderColor: roboSpots > 0
+                            ? CozyPalette.warmAmber
+                            : CozyPalette.sage,
+                        fontSize: 10.5,
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -380,10 +537,29 @@ class _ChoresSheetState extends State<ChoresSheet>
                       size: 26,
                     )
                   else
-                    CozyPrimaryButton(
-                      label: 'Start',
-                      compact: true,
+                    ElevatedButton(
                       onPressed: () => _openChoreGame(chore),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: CozyPalette.terracotta,
+                        foregroundColor: CozyPalette.cardSurface,
+                        elevation: 1.5,
+                        minimumSize: const Size(64, 40),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                      ),
+                      child: const Text(
+                        'Start',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
                     ),
                 ],
               ),
@@ -396,14 +572,13 @@ class _ChoresSheetState extends State<ChoresSheet>
 
   Widget _buildLaundryGame(ActiveChore chore, GameState state) {
     final owned = state.ownedApplianceIds;
-    final discount =
-        AppliancesCatalog.bestChoreDiscount(ChoreType.laundry, owned);
-    final washerLabel = owned.contains('smart_washer_dryer')
+    final hasSmartWasher = owned.contains('smart_washer_dryer');
+    final hasTwinTub = owned.contains('twin_tub_washer');
+    final washerLabel = hasSmartWasher
         ? 'Smart Washer-Dryer (-70%)'
-        : (owned.contains('twin_tub_washer')
-            ? 'Twin-Tub Washer (-40%)'
-            : 'Hand Wash Basin');
-    final spinTarget = discount >= 0.65 ? 1 : (discount >= 0.35 ? 2 : 3);
+        : (hasTwinTub ? 'Twin-Tub Washer (-40%)' : 'Batya & Washboard');
+    final spinTarget = _laundrySpinTarget(owned);
+    final isBatyaStage = _laundryStage == 1 && !hasSmartWasher && !hasTwinTub;
 
     return SingleChildScrollView(
       key: ValueKey('laundry_$_laundryStage'),
@@ -449,18 +624,43 @@ class _ChoresSheetState extends State<ChoresSheet>
               fontSize: 11,
             ),
             const SizedBox(height: 12),
-            AnimatedBuilder(
-              animation: _actionAnim,
-              builder: (context, _) => _ChoreVisualStage(
-                choreType: ChoreType.laundry,
-                laundryStage: _laundryStage,
-                progress: _actionAnim.value,
-                completedSpots: _laundryStage == 0
-                    ? _sortedItems.length
-                    : (_laundryStage == 1 ? _washTaps : _foldedItems.length),
-                totalSpots: _laundryStage == 1 ? spinTarget : 3,
-                actionSeed: _actionSeed,
-                momOutfitColorHex: state.momStats.outfitColorHex,
+            GestureDetector(
+              onHorizontalDragUpdate: _laundryStage == 1
+                  ? (details) {
+                      setState(() {
+                        _dragDeltaX =
+                            (_dragDeltaX + details.delta.dx).clamp(-26.0, 26.0);
+                      });
+                      _swipeAccum += details.delta.dx.abs();
+                      if (_swipeAccum >= 52.0) {
+                        _swipeAccum = 0.0;
+                        _advanceWash(owned);
+                      }
+                    }
+                  : null,
+              onHorizontalDragEnd: _laundryStage == 1
+                  ? (_) {
+                      setState(() => _dragDeltaX = 0.0);
+                    }
+                  : null,
+              child: AnimatedBuilder(
+                animation: Listenable.merge([_actionAnim, _ambientAnim]),
+                builder: (context, _) => _ChoreVisualStage(
+                  choreType: ChoreType.laundry,
+                  laundryStage: _laundryStage,
+                  progress: _actionAnim.value,
+                  ambientPhase: _ambientAnim.value,
+                  completedSpots: _laundryStage == 0
+                      ? _sortedItems.length
+                      : (_laundryStage == 1 ? _washTaps : _foldedItems.length),
+                  totalSpots: _laundryStage == 1 ? spinTarget : 3,
+                  actionSeed: _actionSeed,
+                  momOutfitColorHex: state.momStats.outfitColorHex,
+                  hasTwinTub: hasTwinTub,
+                  hasSmartWasher: hasSmartWasher,
+                  dragDeltaX: _dragDeltaX,
+                  lastSparkleIndex: _lastSparkleIndex,
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -487,7 +687,8 @@ class _ChoresSheetState extends State<ChoresSheet>
                     (2, 'Blue Towel', '🧺'),
                   ])
                     ActionChip(
-                      avatar: Text(_sortedItems.contains(entry.$1) ? '✓' : entry.$3),
+                      avatar:
+                          Text(_sortedItems.contains(entry.$1) ? '✓' : entry.$3),
                       label: Text(
                         entry.$2,
                         style: const TextStyle(
@@ -515,7 +716,10 @@ class _ChoresSheetState extends State<ChoresSheet>
               ),
             ] else if (_laundryStage == 1) ...[
               Text(
-                'Tap Spin! ($_washTaps/$spinTarget)',
+                isBatyaStage
+                    ? 'Scrub batya or tap Spin! ($_washTaps/$spinTarget)'
+                    : 'Tap Spin or swipe drum! ($_washTaps/$spinTarget)',
+                textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
@@ -528,16 +732,7 @@ class _ChoresSheetState extends State<ChoresSheet>
                 icon: Icons.autorenew_rounded,
                 backgroundColor: CozyPalette.sage,
                 expanded: true,
-                onPressed: () {
-                  widget.audio.playSimmer();
-                  setState(() {
-                    _washTaps++;
-                    if (_washTaps >= spinTarget) {
-                      _laundryStage = 2;
-                    }
-                  });
-                  _triggerActionAnim();
-                },
+                onPressed: () => _advanceWash(owned),
               ),
             ] else ...[
               const Text(
@@ -557,7 +752,9 @@ class _ChoresSheetState extends State<ChoresSheet>
                 children: [
                   for (var i = 0; i < 3; i++)
                     CozyPrimaryButton(
-                      label: _foldedItems.contains(i) ? 'Folded ✓' : 'Fold #${i + 1}',
+                      label: _foldedItems.contains(i)
+                          ? 'Folded ✓'
+                          : 'Fold #${i + 1}',
                       compact: true,
                       backgroundColor: _foldedItems.contains(i)
                           ? CozyPalette.mint
@@ -586,7 +783,13 @@ class _ChoresSheetState extends State<ChoresSheet>
   }
 
   Widget _buildSparkleGame(ActiveChore chore, GameState state) {
-    final labels = switch (chore.type) {
+    final owned = state.ownedApplianceIds;
+    final spotCount = _spotCountFor(chore, owned);
+    final isWatering = chore.type == ChoreType.waterPlants;
+    final isHarvesting = chore.type == ChoreType.harvestHerbs;
+    final isSweeping = chore.type == ChoreType.sweepFloor;
+
+    final allLabels = switch (chore.type) {
       ChoreType.sweepFloor => ['Dust Bunny', 'Crumb', 'Leaf', 'Lint'],
       ChoreType.tidyToys => ['Block', 'Rattle', 'Plushie', 'Book'],
       ChoreType.washDishes => ['Kape Mug', 'Bowl', 'Spoon', 'Plate'],
@@ -594,7 +797,30 @@ class _ChoresSheetState extends State<ChoresSheet>
       ChoreType.waterPlants => ['Malunggay', 'Monstera', 'Herb Pot', 'Kalamansi'],
       ChoreType.laundry => ['Shirt', 'Towel', 'Blanket', 'Sock'],
     };
-    final isWatering = chore.type == ChoreType.waterPlants;
+    final allEmojis = switch (chore.type) {
+      ChoreType.sweepFloor => ['💨', '🍪', '🍂', '🧶'],
+      ChoreType.tidyToys => ['🧱', '🪇', '🧸', '📘'],
+      ChoreType.washDishes => ['☕', '🥣', '🥄', '🍽️'],
+      ChoreType.harvestHerbs => ['🌿', '🥬', '🌱', '🍃'],
+      ChoreType.waterPlants => ['🌿', '🪴', '🌱', '🍋'],
+      ChoreType.laundry => ['👕', '🧺', '🛏️', '🧦'],
+    };
+
+    final prompt = isWatering
+        ? 'Tap every potted plant to water it!'
+        : (isHarvesting
+            ? 'Snip fresh herbs!'
+            : (isSweeping
+                ? 'Swipe the broom or tap every spot!'
+                : 'Tap every spot to make it sparkle!'));
+    final progressLabel = isWatering
+        ? '${_sparkledSpots.length}/$spotCount watered'
+        : (isHarvesting
+            ? '${_sparkledSpots.length}/$spotCount snipped'
+            : '${_sparkledSpots.length}/$spotCount sparkling');
+    final doneText = isWatering
+        ? 'Fresh!'
+        : (isHarvesting ? 'Snipped!' : 'Clean!');
 
     return SingleChildScrollView(
       key: ValueKey('sparkle_${chore.id}'),
@@ -604,9 +830,7 @@ class _ChoresSheetState extends State<ChoresSheet>
         child: Column(
           children: [
             Text(
-              isWatering
-                  ? 'Tap every potted plant to water it!'
-                  : 'Tap every spot to make it sparkle!',
+              prompt,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 15,
@@ -615,27 +839,70 @@ class _ChoresSheetState extends State<ChoresSheet>
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              isWatering
-                  ? '${_sparkledSpots.length}/4 watered'
-                  : '${_sparkledSpots.length}/4 sparkling',
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: CozyPalette.sage,
-              ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  progressLabel,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: CozyPalette.sage,
+                  ),
+                ),
+                if (chore.type == ChoreType.washDishes &&
+                    owned.contains('dishwasher'))
+                  const CozyPillBadge(
+                    label: 'Dishwasher: 2 quick loads!',
+                    backgroundColor: CozyPalette.mint,
+                    borderColor: CozyPalette.sage,
+                    fontSize: 9.5,
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
-            AnimatedBuilder(
-              animation: _actionAnim,
-              builder: (context, _) => _ChoreVisualStage(
-                choreType: chore.type,
-                laundryStage: 0,
-                progress: _actionAnim.value,
-                completedSpots: _sparkledSpots.length,
-                totalSpots: 4,
-                actionSeed: _actionSeed,
-                momOutfitColorHex: state.momStats.outfitColorHex,
+            GestureDetector(
+              onHorizontalDragUpdate: isSweeping
+                  ? (details) {
+                      setState(() {
+                        _dragDeltaX =
+                            (_dragDeltaX + details.delta.dx).clamp(-30.0, 30.0);
+                      });
+                      _swipeAccum += details.delta.dx.abs();
+                      if (_swipeAccum >= 48.0) {
+                        _swipeAccum = 0.0;
+                        for (var i = 0; i < spotCount; i++) {
+                          if (!_sparkledSpots.contains(i)) {
+                            _sparkleSpot(chore, i, spotCount);
+                            break;
+                          }
+                        }
+                      }
+                    }
+                  : null,
+              onHorizontalDragEnd: isSweeping
+                  ? (_) => setState(() => _dragDeltaX = 0.0)
+                  : null,
+              child: AnimatedBuilder(
+                animation: Listenable.merge([_actionAnim, _ambientAnim]),
+                builder: (context, _) => _ChoreVisualStage(
+                  choreType: chore.type,
+                  laundryStage: 0,
+                  progress: _actionAnim.value,
+                  ambientPhase: _ambientAnim.value,
+                  completedSpots: _sparkledSpots.length,
+                  totalSpots: spotCount,
+                  actionSeed: _actionSeed,
+                  momOutfitColorHex: state.momStats.outfitColorHex,
+                  hasTwinTub: owned.contains('twin_tub_washer'),
+                  hasSmartWasher: owned.contains('smart_washer_dryer'),
+                  dragDeltaX: _dragDeltaX,
+                  lastSparkleIndex: _lastSparkleIndex,
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -649,7 +916,7 @@ class _ChoresSheetState extends State<ChoresSheet>
                 mainAxisExtent: 86,
               ),
               children: [
-                for (var i = 0; i < 4; i++)
+                for (var i = 0; i < spotCount; i++)
                   () {
                     final done = _sparkledSpots.contains(i);
                     return CozyCard(
@@ -658,36 +925,27 @@ class _ChoresSheetState extends State<ChoresSheet>
                           ? CozyPalette.mint.withValues(alpha: 0.45)
                           : (isWatering
                               ? CozyPalette.skyBlue.withValues(alpha: 0.25)
-                              : CozyPalette.peach.withValues(alpha: 0.35)),
+                              : (isHarvesting
+                                  ? const Color(0xFFEAF6EA)
+                                  : CozyPalette.peach.withValues(alpha: 0.35))),
                       borderColor:
                           done ? CozyPalette.sage : CozyPalette.honeyWood,
                       elevated: false,
                       onTap: done
                           ? null
-                          : () {
-                              widget.audio.playTap();
-                              setState(() {
-                                _sparkledSpots.add(i);
-                              });
-                              _triggerActionAnim();
-                              if (_sparkledSpots.length >= 4) {
-                                _finishChore(chore);
-                              }
-                            },
+                          : () => _sparkleSpot(chore, i, spotCount),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Text(
                             done
-                                ? (isWatering ? '🌿' : '✨')
-                                : (isWatering ? '🪴' : emojiForChore(chore.type)),
+                                ? (isWatering || isHarvesting ? '🌿' : '✨')
+                                : allEmojis[i],
                             style: const TextStyle(fontSize: 26),
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            done
-                                ? (isWatering ? 'Fresh!' : 'Clean!')
-                                : labels[i],
+                            done ? doneText : allLabels[i],
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -761,11 +1019,15 @@ class ToddlerCareSheet extends StatefulWidget {
     required this.controller,
     required this.audio,
     this.onOpenCooking,
+    this.onOpenCook,
+    this.isDocked = false,
   });
 
   final GameController controller;
   final CozyAudioService audio;
   final VoidCallback? onOpenCooking;
+  final VoidCallback? onOpenCook;
+  final bool isDocked;
 
   @override
   State<ToddlerCareSheet> createState() => _ToddlerCareSheetState();
@@ -778,8 +1040,19 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
   int _blocksStacked = 0;
   String? _toastNote;
 
+  VoidCallback? get _openCookCallback =>
+      widget.onOpenCook ?? widget.onOpenCooking;
+
   void _showNote(String note) {
     setState(() => _toastNote = note);
+  }
+
+  void _launchCook() {
+    widget.audio.playTap();
+    if (!widget.isDocked && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    _openCookCallback?.call();
   }
 
   @override
@@ -789,64 +1062,105 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
       builder: (context, _) {
         final state = widget.controller.state;
         final t = state.toddler;
+        final hideTitle =
+            widget.isDocked && _subView == _ToddlerSubView.overview;
 
         return Material(
           color: CozyPalette.cream,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: widget.isDocked
+              ? BorderRadius.zero
+              : const BorderRadius.vertical(top: Radius.circular(26)),
           clipBehavior: Clip.antiAlias,
           child: SafeArea(
             top: false,
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 4),
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: CozyPalette.softBorder,
-                      borderRadius: BorderRadius.circular(999),
+                if (!widget.isDocked)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 4),
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: CozyPalette.softBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                  child: Row(
-                    children: [
-                      if (_subView != _ToddlerSubView.overview)
-                        IconButton(
-                          icon: const Icon(
-                            Icons.arrow_back_rounded,
-                            color: CozyPalette.cocoaInk,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () {
-                            widget.audio.playTap();
-                            setState(() => _subView = _ToddlerSubView.overview);
-                          },
-                        ),
-                      Expanded(
-                        child: Text(
-                          '${t.name} Care',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                if (hideTitle)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
+                    child: Row(
+                      children: [
+                        Text(
+                          '${t.name} · ${t.currentRoom.shortLabel}',
                           style: const TextStyle(
-                            fontSize: 18,
+                            fontSize: 12,
                             fontWeight: FontWeight.w800,
                             color: CozyPalette.cocoaInk,
                           ),
                         ),
-                      ),
-                      CozyPillBadge(
-                        label: t.isNapping ? 'Napping 🌙' : t.moodBubble,
-                        backgroundColor: t.isNapping
-                            ? CozyPalette.lavenderNight.withValues(alpha: 0.25)
-                            : CozyPalette.blush.withValues(alpha: 0.35),
-                        fontSize: 11,
-                      ),
-                    ],
+                        const Spacer(),
+                        CozyPillBadge(
+                          label: t.isNapping ? 'Napping 🌙' : t.moodBubble,
+                          backgroundColor: t.isNapping
+                              ? const Color(0xFFEEE8FA)
+                              : CozyPalette.blush.withValues(alpha: 0.35),
+                          borderColor: t.isNapping
+                              ? const Color(0xFFC5B4E3)
+                              : CozyPalette.softBorder,
+                          fontSize: 10.5,
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                    child: Row(
+                      children: [
+                        if (_subView != _ToddlerSubView.overview)
+                          IconButton(
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                            constraints: const BoxConstraints(
+                              minWidth: 40,
+                              minHeight: 40,
+                            ),
+                            onPressed: () {
+                              widget.audio.playTap();
+                              setState(
+                                () => _subView = _ToddlerSubView.overview,
+                              );
+                            },
+                          ),
+                        Expanded(
+                          child: Text(
+                            '${t.name} Care',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                          ),
+                        ),
+                        CozyPillBadge(
+                          label: t.isNapping ? 'Napping 🌙' : t.moodBubble,
+                          backgroundColor: t.isNapping
+                              ? const Color(0xFFEEE8FA)
+                              : CozyPalette.blush.withValues(alpha: 0.35),
+                          borderColor: t.isNapping
+                              ? const Color(0xFFC5B4E3)
+                              : CozyPalette.softBorder,
+                          fontSize: 11,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
                 Expanded(
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 220),
@@ -868,6 +1182,7 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
   Widget _buildOverview(GameState state) {
     final t = state.toddler;
     final unlockedIds = t.unlockedMilestoneIds;
+    final dishCount = state.cookedDishes.length;
 
     return ListView(
       key: const ValueKey('toddler_overview'),
@@ -927,7 +1242,7 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
                         ),
                         Text(
                           'Overall Happiness: ${t.happinessAverage.round()}%',
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                             color: CozyPalette.sage,
@@ -978,14 +1293,21 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
           crossAxisCount: 2,
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
-          childAspectRatio: 2.1,
+          childAspectRatio: 2.0,
           children: [
             _ActionTile(
               icon: Icons.soup_kitchen_rounded,
               label: 'Feed Dish',
-              subtitle: '${state.cookedDishes.length} in fridge',
+              subtitle: dishCount == 0 && _openCookCallback != null
+                  ? '0 in fridge → Cook'
+                  : '$dishCount in fridge',
               color: CozyPalette.peach.withValues(alpha: 0.45),
+              borderColor: CozyPalette.honeyWood.withValues(alpha: 0.6),
               onTap: () {
+                if (dishCount == 0 && _openCookCallback != null) {
+                  _launchCook();
+                  return;
+                }
                 widget.audio.playTap();
                 setState(() => _subView = _ToddlerSubView.feedDish);
               },
@@ -995,6 +1317,7 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
               label: 'Play Blocks',
               subtitle: '+22 Joy',
               color: CozyPalette.goldStar.withValues(alpha: 0.38),
+              borderColor: CozyPalette.warmAmber.withValues(alpha: 0.65),
               onTap: () {
                 widget.audio.playTap();
                 setState(() {
@@ -1008,6 +1331,7 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
               label: 'Bubble Bath',
               subtitle: '+38 Fresh',
               color: CozyPalette.skyBlue.withValues(alpha: 0.42),
+              borderColor: CozyPalette.dustyBlue.withValues(alpha: 0.6),
               onTap: () {
                 widget.controller.batheToddler();
                 widget.audio.playSuccess();
@@ -1017,8 +1341,9 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
             _ActionTile(
               icon: Icons.bedtime_rounded,
               label: 'Lullaby Nap',
-              subtitle: '+12 Mom⚡',
-              color: CozyPalette.lavenderNight.withValues(alpha: 0.3),
+              subtitle: '+12 Mom ⚡',
+              color: const Color(0xFFEEE8FA),
+              borderColor: const Color(0xFFC5B4E3),
               onTap: () {
                 widget.controller.tuckToddlerForNap();
                 widget.audio.playHeart();
@@ -1053,8 +1378,10 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
               elevated: false,
               child: Row(
                 children: [
-                  Text(unlocked ? m.emoji : '🔒',
-                      style: const TextStyle(fontSize: 20)),
+                  Text(
+                    unlocked ? m.emoji : '🔒',
+                    style: const TextStyle(fontSize: 20),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -1143,13 +1470,7 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
                   label: 'Open Cozy Kitchen',
                   icon: Icons.soup_kitchen_rounded,
                   expanded: true,
-                  onPressed: () {
-                    widget.audio.playTap();
-                    if (Navigator.of(context).canPop()) {
-                      Navigator.of(context).pop();
-                    }
-                    widget.onOpenCooking?.call();
-                  },
+                  onPressed: _launchCook,
                 ),
               ],
             ),
@@ -1169,7 +1490,14 @@ class _ToddlerCareSheetState extends State<ToddlerCareSheet> {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              const Text('🥣', style: TextStyle(fontSize: 28)),
+              RecipeArtwork(
+                recipeId: dish.recipeId,
+                size: 40,
+                fallbackColor: CozyPalette.sage,
+                backgroundColor: CozyPalette.peach.withValues(alpha: 0.35),
+                borderRadius: 12,
+                padding: 3,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -1339,6 +1667,7 @@ class _ActionTile extends StatelessWidget {
     required this.label,
     required this.subtitle,
     required this.color,
+    this.borderColor,
     required this.onTap,
   });
 
@@ -1346,6 +1675,7 @@ class _ActionTile extends StatelessWidget {
   final String label;
   final String subtitle;
   final Color color;
+  final Color? borderColor;
   final VoidCallback onTap;
 
   @override
@@ -1353,6 +1683,7 @@ class _ActionTile extends StatelessWidget {
     return CozyCard(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       color: color,
+      borderColor: borderColor,
       elevated: false,
       onTap: onTap,
       child: Row(
@@ -1378,9 +1709,10 @@ class _ActionTile extends StatelessWidget {
                   subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 10.5,
-                    color: CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                    fontWeight: FontWeight.w700,
+                    color: CozyPalette.cocoaInk,
                   ),
                 ),
               ],
@@ -1398,26 +1730,36 @@ class _ChoreVisualStage extends StatelessWidget {
     required this.choreType,
     required this.laundryStage,
     required this.progress,
+    required this.ambientPhase,
     required this.completedSpots,
     required this.totalSpots,
     required this.actionSeed,
     required this.momOutfitColorHex,
+    this.hasTwinTub = false,
+    this.hasSmartWasher = false,
+    this.dragDeltaX = 0.0,
+    this.lastSparkleIndex,
   });
 
   final ChoreType choreType;
   final int laundryStage;
   final double progress;
+  final double ambientPhase;
   final int completedSpots;
   final int totalSpots;
   final int actionSeed;
   final String momOutfitColorHex;
+  final bool hasTwinTub;
+  final bool hasSmartWasher;
+  final double dragDeltaX;
+  final int? lastSparkleIndex;
 
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        height: 118,
+        height: 122,
         width: double.infinity,
         decoration: BoxDecoration(
           border: Border.all(color: CozyPalette.softBorder, width: 1.3),
@@ -1428,10 +1770,15 @@ class _ChoreVisualStage extends StatelessWidget {
             choreType: choreType,
             laundryStage: laundryStage,
             progress: progress,
+            ambientPhase: ambientPhase,
             completedSpots: completedSpots,
             totalSpots: totalSpots,
             actionSeed: actionSeed,
             momOutfitColorHex: momOutfitColorHex,
+            hasTwinTub: hasTwinTub,
+            hasSmartWasher: hasSmartWasher,
+            dragDeltaX: dragDeltaX,
+            lastSparkleIndex: lastSparkleIndex,
           ),
         ),
       ),
@@ -1444,26 +1791,36 @@ class _ChoreStagePainter extends CustomPainter {
     required this.choreType,
     required this.laundryStage,
     required this.progress,
+    required this.ambientPhase,
     required this.completedSpots,
     required this.totalSpots,
     required this.actionSeed,
     required this.momOutfitColorHex,
+    required this.hasTwinTub,
+    required this.hasSmartWasher,
+    required this.dragDeltaX,
+    required this.lastSparkleIndex,
   });
 
   final ChoreType choreType;
   final int laundryStage;
   final double progress;
+  final double ambientPhase;
   final int completedSpots;
   final int totalSpots;
   final int actionSeed;
   final String momOutfitColorHex;
+  final bool hasTwinTub;
+  final bool hasSmartWasher;
+  final double dragDeltaX;
+  final int? lastSparkleIndex;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
     final floorY = h * 0.74;
-    final time = actionSeed * 1.3 + progress * 2.4;
+    final time = actionSeed * 1.1 + progress * 1.6 + ambientPhase * math.pi * 2;
 
     // Warm pastel room backdrop
     final bgTop = switch (choreType) {
@@ -1487,18 +1844,20 @@ class _ChoreStagePainter extends CustomPainter {
         ..strokeWidth = 1.4,
     );
 
-    // Chibi Mom pose per chore
+    // Chibi Mom pose per chore (harvestHerbs uses distinct snip pose, not watering!)
     final pose = switch (choreType) {
       ChoreType.laundry => CharacterPose.laundry,
       ChoreType.sweepFloor => CharacterPose.sweeping,
       ChoreType.waterPlants => CharacterPose.wateringPlants,
-      ChoreType.harvestHerbs => CharacterPose.wateringPlants,
+      ChoreType.harvestHerbs => CharacterPose.waving,
       _ => CharacterPose.idle,
     };
 
+    final momX = w * 0.20 +
+        (choreType == ChoreType.sweepFloor ? dragDeltaX * 0.45 : 0.0);
     CharacterPainter.paintMom(
       canvas,
-      Offset(w * 0.22, floorY + 14),
+      Offset(momX, floorY + 14),
       68,
       time,
       outfitColorHex: momOutfitColorHex,
@@ -1516,8 +1875,9 @@ class _ChoreStagePainter extends CustomPainter {
           _paintLaundrySampayan(canvas, w, h, floorY, time);
         }
       case ChoreType.waterPlants:
-      case ChoreType.harvestHerbs:
         _paintWateringPlants(canvas, w, floorY, time);
+      case ChoreType.harvestHerbs:
+        _paintHarvestHerbs(canvas, w, floorY, time);
       case ChoreType.sweepFloor:
       case ChoreType.tidyToys:
       case ChoreType.washDishes:
@@ -1527,25 +1887,40 @@ class _ChoreStagePainter extends CustomPainter {
 
   void _paintLaundrySort(Canvas canvas, double w, double floorY) {
     final baskets = [
-      (w * 0.56, const Color(0xFFFBF7F0), 'Whites'),
-      (w * 0.78, const Color(0xFFF4C5C8), 'Colors'),
+      (w * 0.56, const Color(0xFFFBF7F0)),
+      (w * 0.78, const Color(0xFFF4C5C8)),
     ];
     for (var i = 0; i < baskets.length; i++) {
-      final (bx, col, _) = baskets[i];
+      final (bx, col) = baskets[i];
       final bob = (1 - progress) * math.sin(progress * math.pi * 2 + i) * 3.0;
       final r = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(bx, floorY - 12 + bob), width: 48, height: 32),
+        Rect.fromCenter(
+          center: Offset(bx, floorY - 12 + bob),
+          width: 48,
+          height: 32,
+        ),
         const Radius.circular(10),
       );
       canvas.drawRRect(r, Paint()..color = const Color(0xFFD6B08A));
-      canvas.drawRRect(r, CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45));
+      canvas.drawRRect(
+        r,
+        CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45),
+      );
       if (completedSpots > i) {
         canvas.drawOval(
-          Rect.fromCenter(center: Offset(bx, floorY - 26 + bob), width: 34, height: 14),
+          Rect.fromCenter(
+            center: Offset(bx, floorY - 26 + bob),
+            width: 34,
+            height: 14,
+          ),
           Paint()..color = col,
         );
         canvas.drawOval(
-          Rect.fromCenter(center: Offset(bx, floorY - 26 + bob), width: 34, height: 14),
+          Rect.fromCenter(
+            center: Offset(bx, floorY - 26 + bob),
+            width: 34,
+            height: 14,
+          ),
           CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.35),
         );
       }
@@ -1553,56 +1928,192 @@ class _ChoreStagePainter extends CustomPainter {
   }
 
   void _paintLaundryWash(Canvas canvas, double w, double floorY, double time) {
-    final drumCenter = Offset(w * 0.65, floorY - 28);
-    // Pastel washer cabinet
-    final cab = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: drumCenter.translate(0, 6), width: 66, height: 68),
-      const Radius.circular(12),
-    );
-    canvas.drawRRect(cab, Paint()..color = CozyPalette.cardSurface);
-    canvas.drawRRect(cab, CozyPalette.outlinePaint(strokeWidth: 1.3, alpha: 0.45));
+    final center = Offset(w * 0.65, floorY - 26);
 
-    // Spinning soapy drum window
-    canvas.drawCircle(drumCenter, 22, Paint()..color = CozyPalette.skyBlue.withValues(alpha: 0.65));
-    canvas.save();
-    canvas.translate(drumCenter.dx, drumCenter.dy);
-    canvas.rotate(time * 3.5 + (actionSeed * math.pi * 0.8));
-    for (var i = 0; i < 3; i++) {
-      final ang = i * (2 * math.pi / 3);
+    if (hasSmartWasher) {
+      // Smart front-load drum washer-dryer with glowing LED ring
+      final cab = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: center.translate(0, 4), width: 66, height: 68),
+        const Radius.circular(12),
+      );
+      canvas.drawRRect(cab, Paint()..color = const Color(0xFFF7FAF9));
+      canvas.drawRRect(
+        cab,
+        CozyPalette.outlinePaint(strokeWidth: 1.3, alpha: 0.45),
+      );
+      // Top digital touch strip
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: center.translate(0, -23),
+            width: 48,
+            height: 8,
+          ),
+          const Radius.circular(4),
+        ),
+        Paint()..color = const Color(0xFF47575F),
+      );
+      canvas.drawCircle(
+        center.translate(16, -23),
+        2.3,
+        Paint()..color = const Color(0xFF6BE3B0),
+      );
+      // Spinning chrome drum porthole
+      canvas.drawCircle(
+        center.translate(0, 4),
+        21,
+        Paint()..color = CozyPalette.skyBlue.withValues(alpha: 0.68),
+      );
+      canvas.save();
+      canvas.translate(center.dx, center.dy + 4);
+      canvas.rotate(time * 2.4 + actionSeed * math.pi * 0.7);
+      for (var i = 0; i < 3; i++) {
+        final ang = i * (2 * math.pi / 3);
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(math.cos(ang) * 9, math.sin(ang) * 9),
+            width: 12,
+            height: 7.5,
+          ),
+          Paint()..color = i == 0 ? Colors.white : CozyPalette.blush,
+        );
+      }
+      canvas.restore();
+      canvas.drawCircle(
+        center.translate(0, 4),
+        21,
+        Paint()
+          ..color = const Color(0xFF8AA8B8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5,
+      );
+    } else if (hasTwinTub) {
+      // Classic Filipino Twin-Tub washer (wash tub + smaller spin tub)
+      final cab = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: center.translate(0, 8), width: 88, height: 56),
+        const Radius.circular(10),
+      );
+      canvas.drawRRect(cab, Paint()..color = const Color(0xFFF3F8FA));
+      canvas.drawRRect(
+        cab,
+        CozyPalette.outlinePaint(strokeWidth: 1.3, alpha: 0.45),
+      );
+      // Left wash tub window + swirling suds
+      final washC = center.translate(-18, 6);
+      canvas.drawOval(
+        Rect.fromCenter(center: washC, width: 34, height: 22),
+        Paint()..color = CozyPalette.skyBlue.withValues(alpha: 0.7),
+      );
+      canvas.save();
+      canvas.translate(washC.dx, washC.dy);
+      canvas.rotate(time * 2.2 + actionSeed);
+      canvas.drawOval(
+        Rect.fromCenter(center: const Offset(-6, 0), width: 10, height: 7),
+        Paint()..color = Colors.white,
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: const Offset(6, 2), width: 9, height: 6),
+        Paint()..color = CozyPalette.blush,
+      );
+      canvas.restore();
+      // Right spin tub lid
+      final spinC = center.translate(22, 6);
+      canvas.drawOval(
+        Rect.fromCenter(center: spinC, width: 26, height: 20),
+        Paint()..color = const Color(0xFFD6E9F2),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: spinC, width: 26, height: 20),
+        CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.4),
+      );
+      // Knobs strip
+      for (var k = -1; k <= 1; k++) {
+        canvas.drawCircle(
+          center.translate(k * 16.0, -13),
+          3.4,
+          Paint()..color = k == 0 ? CozyPalette.sage : CozyPalette.warmAmber,
+        );
+      }
+    } else {
+      // Authentic Filipino Batya + Wooden Washboard!
+      final basinRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx, floorY - 12),
+          width: 84,
+          height: 30,
+        ),
+        const Radius.circular(14),
+      );
+      canvas.drawRRect(basinRect, Paint()..color = const Color(0xFF9AC9DE));
+      canvas.drawRRect(
+        basinRect,
+        CozyPalette.outlinePaint(strokeWidth: 1.3, alpha: 0.45),
+      );
+      // Soapy water surface
       canvas.drawOval(
         Rect.fromCenter(
-          center: Offset(math.cos(ang) * 9, math.sin(ang) * 9),
-          width: 12,
-          height: 8,
+          center: Offset(center.dx, floorY - 26),
+          width: 78,
+          height: 15,
         ),
-        Paint()..color = i == 0 ? Colors.white : CozyPalette.blush,
+        Paint()..color = const Color(0xFFDDF3FA),
+      );
+      // Tilted washboard
+      canvas.save();
+      canvas.translate(center.dx + 10, floorY - 36);
+      canvas.rotate(0.28);
+      final board = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset.zero, width: 32, height: 42),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(board, Paint()..color = const Color(0xFFD9AE7E));
+      canvas.drawRRect(
+        board,
+        CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.45),
+      );
+      for (var r = -12.0; r <= 12.0; r += 6.0) {
+        canvas.drawLine(
+          Offset(-11, r),
+          Offset(11, r),
+          Paint()
+            ..color = const Color(0xFFB58657)
+            ..strokeWidth = 2.0,
+        );
+      }
+      canvas.restore();
+      // Scrubbing shirt cloth following horizontal swipe!
+      final scrubX = math.sin(time * 3.0) * 6.0 + dragDeltaX * 0.65;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: Offset(center.dx - 4 + scrubX, floorY - 32),
+            width: 24,
+            height: 16,
+          ),
+          const Radius.circular(6),
+        ),
+        Paint()..color = CozyPalette.blush,
       );
     }
-    canvas.restore();
-    canvas.drawCircle(
-      drumCenter,
-      22,
-      Paint()
-        ..color = CozyPalette.dustyBlue
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.2,
-    );
 
-    // Floating soap bubbles
-    for (var i = 0; i < 5; i++) {
-      final bt = (progress * 0.9 + i * 0.22) % 1.0;
-      final bx = drumCenter.dx - 28 + i * 14.0;
-      final by = drumCenter.dy - 14 - bt * 26.0;
+    // Ambient floating soap bubbles!
+    for (var i = 0; i < 6; i++) {
+      final bt = (ambientPhase + i * 0.17) % 1.0;
+      final bx =
+          center.dx - 34 + i * 13.0 + math.sin(time * 1.6 + i) * 4.0;
+      final by = floorY - 30 - bt * 48.0;
+      final r = 3.2 + (i % 3) * 1.3;
       canvas.drawCircle(
         Offset(bx, by),
-        3.5 + (i % 2) * 1.5,
-        Paint()..color = Colors.white.withValues(alpha: 0.85 * (1 - bt * 0.5)),
+        r,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.85 * (1 - bt * 0.45)),
       );
       canvas.drawCircle(
         Offset(bx, by),
-        3.5 + (i % 2) * 1.5,
+        r,
         Paint()
-          ..color = CozyPalette.skyBlue.withValues(alpha: 0.7)
+          ..color = CozyPalette.skyBlue.withValues(alpha: 0.72 * (1 - bt * 0.4))
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.0,
       );
@@ -1616,7 +2127,6 @@ class _ChoreStagePainter extends CustomPainter {
     double floorY,
     double time,
   ) {
-    // Swaying sampayan clothesline across upper right
     final start = Offset(w * 0.40, 20);
     final end = Offset(w - 14, 18);
     final line = Path()
@@ -1637,7 +2147,7 @@ class _ChoreStagePainter extends CustomPainter {
     ];
     for (var i = 0; i < 3; i++) {
       final sx = w * 0.50 + i * (w * 0.16);
-      final sway = math.sin(time * 2.8 + i * 1.1) * 0.12 * (1.15 - progress * 0.4);
+      final sway = math.sin(time * 1.4 + i * 1.1) * 0.14;
       final folded = i < completedSpots;
       canvas.save();
       canvas.translate(sx, 26);
@@ -1650,17 +2160,18 @@ class _ChoreStagePainter extends CustomPainter {
         shirt,
         Paint()..color = shirtColors[i].withValues(alpha: folded ? 0.45 : 0.96),
       );
-      canvas.drawRRect(shirt, CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.35));
+      canvas.drawRRect(
+        shirt,
+        CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.35),
+      );
       canvas.restore();
 
-      // Clothespin
       canvas.drawRect(
         Rect.fromCenter(center: Offset(sx, 26), width: 4, height: 8),
         Paint()..color = CozyPalette.honeyWood,
       );
     }
 
-    // Neatly folded pastel stack on bench/floor
     for (var i = 0; i < completedSpots.clamp(0, 3); i++) {
       final fy = floorY - 6 - i * 8.0;
       canvas.drawRRect(
@@ -1673,44 +2184,84 @@ class _ChoreStagePainter extends CustomPainter {
     }
   }
 
-  void _paintWateringPlants(Canvas canvas, double w, double floorY, double time) {
-    // Lush potted malunggay & herbs on right
-    for (var i = 0; i < 3; i++) {
-      final px = w * 0.49 + i * (w * 0.16);
-      final hydrated = i < completedSpots || completedSpots >= 4;
-      // Terracotta pot
+  void _paintWateringPlants(
+    Canvas canvas,
+    double w,
+    double floorY,
+    double time,
+  ) {
+    // 4 lush terracotta pots including the 4th Kalamansi citrus pot!
+    for (var i = 0; i < 4; i++) {
+      final px = w * 0.44 + i * (w * 0.145);
+      final hydrated = i < completedSpots || completedSpots >= totalSpots;
+      final leafRipple =
+          hydrated ? math.sin(time * 2.5 + i * 1.3) * 1.6 : 0.0;
+
       final pot = Path()
-        ..moveTo(px - 14, floorY - 22)
-        ..lineTo(px + 14, floorY - 22)
-        ..lineTo(px + 10, floorY + 2)
-        ..lineTo(px - 10, floorY + 2)
+        ..moveTo(px - 12, floorY - 21)
+        ..lineTo(px + 12, floorY - 21)
+        ..lineTo(px + 8.5, floorY + 2)
+        ..lineTo(px - 8.5, floorY + 2)
         ..close();
       canvas.drawPath(pot, Paint()..color = const Color(0xFFD68D6A));
-      canvas.drawPath(pot, CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.4));
+      canvas.drawPath(
+        pot,
+        CozyPalette.outlinePaint(strokeWidth: 1.05, alpha: 0.4),
+      );
 
-      // Leaf clusters
       final leafCol = hydrated ? CozyPalette.leafGreen : CozyPalette.sage;
       for (var l = -1; l <= 1; l++) {
         canvas.drawOval(
           Rect.fromCenter(
-            center: Offset(px + l * 8.0, floorY - 32 - (l == 0 ? 5 : 0)),
-            width: 14,
-            height: 11,
+            center: Offset(
+              px + l * 7.0 + leafRipple * 0.5,
+              floorY - 30 - (l == 0 ? 5 : 0) + leafRipple * (l == 0 ? -0.5 : 0.4),
+            ),
+            width: 12.5,
+            height: 10,
           ),
           Paint()..color = leafCol,
         );
       }
+
+      // 4th pot = Kalamansi with tiny golden-green citrus fruits!
+      if (i == 3) {
+        canvas.drawCircle(
+          Offset(px - 4, floorY - 29 + leafRipple * 0.4),
+          2.6,
+          Paint()..color = CozyPalette.goldStar,
+        );
+        canvas.drawCircle(
+          Offset(px + 4, floorY - 33 + leafRipple * 0.3),
+          2.4,
+          Paint()..color = const Color(0xFFBBD66A),
+        );
+      }
+
       if (hydrated) {
         canvas.drawCircle(
-          Offset(px + 4, floorY - 37),
-          2.2,
+          Offset(px + 3, floorY - 37 + leafRipple),
+          2.0,
           Paint()..color = CozyPalette.skyBlue,
+        );
+        // Subtle water ripple ring on base of pot
+        final ringP = (ambientPhase + i * 0.25) % 1.0;
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(px, floorY - 21),
+            width: 10 + ringP * 14,
+            height: 3 + ringP * 3,
+          ),
+          Paint()
+            ..color = CozyPalette.skyBlue.withValues(alpha: 0.55 * (1 - ringP))
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.3,
         );
       }
     }
 
-    // Animated mint watering can pouring sparkling droplets on each tap
-    final canPos = Offset(w * 0.56, floorY - 56);
+    // Animated mint watering can pouring sparkling droplets
+    final canPos = Offset(w * 0.56, floorY - 58);
     canvas.save();
     canvas.translate(canPos.dx, canPos.dy);
     canvas.rotate(-0.28 - (1 - progress) * 0.25);
@@ -1738,49 +2289,347 @@ class _ChoreStagePainter extends CustomPainter {
     );
     canvas.restore();
 
-    // Arcing blue water droplets
     for (var i = 0; i < 6; i++) {
-      final dt = (progress + i * 0.14) % 1.0;
-      final dx = canPos.dx + 18 + dt * 26.0 + (i % 2) * 8.0;
-      final dy = canPos.dy - 2 + dt * dt * 38.0;
+      final dt = (ambientPhase + progress * 0.6 + i * 0.14) % 1.0;
+      final dx = canPos.dx + 18 + dt * 28.0 + (i % 2) * 8.0;
+      final dy = canPos.dy - 2 + dt * dt * 40.0;
       canvas.drawCircle(
         Offset(dx, dy),
-        2.5,
-        Paint()..color = CozyPalette.skyBlue.withValues(alpha: 0.9 * (1 - dt * 0.4)),
+        2.4,
+        Paint()
+          ..color = CozyPalette.skyBlue.withValues(alpha: 0.9 * (1 - dt * 0.4)),
       );
     }
   }
 
-  void _paintSparkleProps(Canvas canvas, double w, double floorY, double time) {
-    final propColor = switch (choreType) {
-      ChoreType.tidyToys => CozyPalette.blush,
-      ChoreType.washDishes => CozyPalette.skyBlue,
-      _ => CozyPalette.warmAmber,
-    };
-
+  void _paintHarvestHerbs(
+    Canvas canvas,
+    double w,
+    double floorY,
+    double time,
+  ) {
+    // 4 lush herb planter sprigs with animated snipping shears!
     for (var i = 0; i < 4; i++) {
-      final px = w * 0.46 + i * (w * 0.125);
-      final done = i < completedSpots;
-      final py = floorY - 12 - (done ? 12 : 0) + math.sin(time * 2 + i) * 2.5;
-      if (done) {
-        _drawStar(canvas, Offset(px, py), 8.0, CozyPalette.goldStar);
-      } else {
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(px, floorY - 8), width: 20, height: 16),
-            const Radius.circular(6),
+      final px = w * 0.44 + i * (w * 0.14);
+      final snipped = i < completedSpots;
+      final sway = math.sin(time * 1.8 + i) * 2.0;
+
+      // Wooden planter box segment
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: Offset(px, floorY - 8),
+            width: 26,
+            height: 18,
           ),
-          Paint()..color = propColor.withValues(alpha: 0.8),
+          const Radius.circular(5),
+        ),
+        Paint()..color = const Color(0xFFBC8A60),
+      );
+
+      // Herb stem & leaf pairs
+      if (!snipped) {
+        canvas.drawLine(
+          Offset(px, floorY - 17),
+          Offset(px + sway, floorY - 40),
+          Paint()
+            ..color = const Color(0xFF4F8A5B)
+            ..strokeWidth = 2.6
+            ..strokeCap = StrokeCap.round,
         );
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(px, floorY - 8), width: 20, height: 16),
-            const Radius.circular(6),
+        for (var l = 0; l < 2; l++) {
+          final ly = floorY - 26 - l * 10;
+          canvas.drawOval(
+            Rect.fromCenter(
+              center: Offset(px - 6 + sway * 0.6, ly),
+              width: 11,
+              height: 6,
+            ),
+            Paint()..color = CozyPalette.leafGreen,
+          );
+          canvas.drawOval(
+            Rect.fromCenter(
+              center: Offset(px + 6 + sway * 0.6, ly - 3),
+              width: 11,
+              height: 6,
+            ),
+            Paint()..color = const Color(0xFF7CB87C),
+          );
+        }
+      } else {
+        // Freshly trimmed sprout + floating cut leaf sparkle
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(px, floorY - 21),
+            width: 9,
+            height: 5,
           ),
-          CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.35),
+          Paint()..color = CozyPalette.sage,
+        );
+        _drawStar(
+          canvas,
+          Offset(px, floorY - 34 - math.sin(time + i).abs() * 5),
+          6.0,
+          CozyPalette.goldStar,
         );
       }
     }
+
+    // Animated garden snipping shears above the active herb
+    final snipX = w * 0.44 + (completedSpots.clamp(0, 3)) * (w * 0.14);
+    final open = 0.22 + (1 - progress) * 0.35 + math.sin(time * 2.5).abs() * 0.15;
+    canvas.save();
+    canvas.translate(snipX + 6, floorY - 46);
+    for (final sign in [-1.0, 1.0]) {
+      canvas.save();
+      canvas.rotate(sign * open);
+      canvas.drawLine(
+        Offset.zero,
+        const Offset(-16, 0),
+        Paint()
+          ..color = const Color(0xFFDFE7EB)
+          ..strokeWidth = 3.2
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawCircle(
+        const Offset(6, 0),
+        4.2,
+        Paint()
+          ..color = CozyPalette.terracotta
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+      canvas.restore();
+    }
+    canvas.restore();
+  }
+
+  void _paintSparkleProps(
+    Canvas canvas,
+    double w,
+    double floorY,
+    double time,
+  ) {
+    final isToys = choreType == ChoreType.tidyToys;
+    final isDishes = choreType == ChoreType.washDishes;
+    final basketCenter = Offset(w * 0.89, floorY - 12);
+
+    // Woven rattan basket on right when tidying toys!
+    if (isToys) {
+      final basket = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: basketCenter, width: 34, height: 24),
+        const Radius.circular(8),
+      );
+      canvas.drawRRect(basket, Paint()..color = const Color(0xFFD6AD82));
+      canvas.drawRRect(
+        basket,
+        CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45),
+      );
+    }
+
+    for (var i = 0; i < totalSpots; i++) {
+      final px = isToys
+          ? (w * 0.40 + i * (w * 0.115))
+          : (w * 0.45 + i * (w * (0.44 / math.max(1, totalSpots))));
+      final done = i < completedSpots;
+      final isArcing = isToys && lastSparkleIndex == i && progress < 1.0;
+
+      if (isArcing) {
+        final t = Curves.easeInOut.transform(progress);
+        final x = px + (basketCenter.dx - px) * t;
+        final y = (floorY - 10) +
+            (basketCenter.dy - 8 - (floorY - 10)) * t -
+            math.sin(t * math.pi) * 42;
+        canvas.save();
+        canvas.translate(x, y);
+        canvas.rotate(t * math.pi * 1.6);
+        _paintDistinctToy(canvas, Offset.zero, i);
+        canvas.restore();
+      } else if (done) {
+        final py = floorY - 18 + math.sin(time * 2 + i) * 2.5;
+        _drawStar(canvas, Offset(px, py), 8.0, CozyPalette.goldStar);
+      } else if (isToys) {
+        _paintDistinctToy(canvas, Offset(px, floorY - 10), i);
+      } else if (isDishes) {
+        _paintDistinctDish(canvas, Offset(px, floorY - 10), i, time);
+      } else {
+        // Distinct dust / crumb / leaf / lint specks for sweepFloor
+        final bob = math.sin(time * 1.6 + i) * 1.2;
+        final sweepShift = dragDeltaX * 0.25;
+        final c = Offset(px + sweepShift, floorY - 8 + bob);
+        switch (i % 4) {
+          case 0: // Dust bunny puff
+            canvas.drawCircle(c, 8.5, Paint()..color = const Color(0xFFD5CFC7));
+            canvas.drawCircle(
+              c.translate(5, -3),
+              5.5,
+              Paint()..color = const Color(0xFFE4DDD4),
+            );
+          case 1: // Crumb
+            canvas.drawOval(
+              Rect.fromCenter(center: c, width: 14, height: 10),
+              Paint()..color = const Color(0xFFD8A66D),
+            );
+          case 2: // Dry leaf
+            canvas.drawOval(
+              Rect.fromCenter(center: c, width: 18, height: 8),
+              Paint()..color = const Color(0xFFA7B86D),
+            );
+          default: // Yarn lint
+            canvas.drawCircle(c, 6.5, Paint()..color = CozyPalette.blush);
+            canvas.drawCircle(
+              c.translate(4, 2),
+              4.0,
+              Paint()..color = CozyPalette.skyBlue,
+            );
+        }
+      }
+    }
+  }
+
+  void _paintDistinctToy(Canvas canvas, Offset c, int idx) {
+    final outline = CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.42);
+    switch (idx % 4) {
+      case 0: // Wooden ABC Block
+        final r = RRect.fromRectAndRadius(
+          Rect.fromCenter(center: c, width: 20, height: 20),
+          const Radius.circular(4),
+        );
+        canvas.drawRRect(r, Paint()..color = CozyPalette.blush);
+        canvas.drawRRect(r, outline);
+        final tp = TextPainter(
+          text: const TextSpan(
+            text: 'A',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+              color: CozyPalette.cocoaInk,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(c.dx - tp.width / 2, c.dy - tp.height / 2));
+      case 1: // Baby Rattle (handle + pastel ring)
+        canvas.drawLine(
+          c.translate(0, 1),
+          c.translate(0, 10),
+          Paint()
+            ..color = CozyPalette.honeyWood
+            ..strokeWidth = 4.0
+            ..strokeCap = StrokeCap.round,
+        );
+        canvas.drawCircle(
+          c.translate(0, -4),
+          8.0,
+          Paint()..color = CozyPalette.goldStar,
+        );
+        canvas.drawCircle(c.translate(0, -4), 8.0, outline);
+        canvas.drawCircle(
+          c.translate(0, -4),
+          3.2,
+          Paint()..color = CozyPalette.cream,
+        );
+      case 2: // Plushie Bear (head + ears)
+        canvas.drawCircle(
+          c.translate(-6, -8),
+          4.0,
+          Paint()..color = const Color(0xFFD5A982),
+        );
+        canvas.drawCircle(
+          c.translate(6, -8),
+          4.0,
+          Paint()..color = const Color(0xFFD5A982),
+        );
+        canvas.drawCircle(
+          c.translate(0, 1),
+          9.0,
+          Paint()..color = const Color(0xFFE0B892),
+        );
+        canvas.drawCircle(c.translate(0, 1), 9.0, outline);
+        canvas.drawCircle(
+          c.translate(-3, 0),
+          1.2,
+          Paint()..color = CozyPalette.cocoaInk,
+        );
+        canvas.drawCircle(
+          c.translate(3, 0),
+          1.2,
+          Paint()..color = CozyPalette.cocoaInk,
+        );
+      default: // Storybook
+        final r = RRect.fromRectAndRadius(
+          Rect.fromCenter(center: c, width: 18, height: 22),
+          const Radius.circular(3),
+        );
+        canvas.drawRRect(r, Paint()..color = CozyPalette.skyBlue);
+        canvas.drawRRect(r, outline);
+        canvas.drawLine(
+          c.translate(-5, -9),
+          c.translate(-5, 9),
+          Paint()
+            ..color = CozyPalette.cardSurface
+            ..strokeWidth = 2.0,
+        );
+    }
+  }
+
+  void _paintDistinctDish(Canvas canvas, Offset c, int idx, double time) {
+    final outline = CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.42);
+    switch (idx % 4) {
+      case 0: // Kape mug
+        final r = RRect.fromRectAndRadius(
+          Rect.fromCenter(center: c, width: 16, height: 18),
+          const Radius.circular(4),
+        );
+        canvas.drawRRect(r, Paint()..color = CozyPalette.peach);
+        canvas.drawRRect(r, outline);
+      case 1: // Bowl
+        canvas.drawArc(
+          Rect.fromCenter(center: c.translate(0, -2), width: 24, height: 18),
+          0,
+          math.pi,
+          true,
+          Paint()..color = CozyPalette.mint,
+        );
+        canvas.drawArc(
+          Rect.fromCenter(center: c.translate(0, -2), width: 24, height: 18),
+          0,
+          math.pi,
+          true,
+          outline,
+        );
+      case 2: // Spoon
+        canvas.drawLine(
+          c.translate(-6, 6),
+          c.translate(6, -6),
+          Paint()
+            ..color = const Color(0xFFBFCBD1)
+            ..strokeWidth = 3.0
+            ..strokeCap = StrokeCap.round,
+        );
+        canvas.drawOval(
+          Rect.fromCenter(center: c.translate(7, -7), width: 7, height: 10),
+          Paint()..color = const Color(0xFFD9E3E8),
+        );
+      default: // Plate
+        canvas.drawCircle(c, 11, Paint()..color = CozyPalette.cardSurface);
+        canvas.drawCircle(c, 11, outline);
+        canvas.drawCircle(
+          c,
+          6.5,
+          Paint()
+            ..color = CozyPalette.skyBlue.withValues(alpha: 0.5)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+    }
+    // Tiny floating soap bubble on unwashed dish
+    final bt = (ambientPhase + idx * 0.25) % 1.0;
+    canvas.drawCircle(
+      Offset(c.dx + math.sin(time + idx) * 4, c.dy - 10 - bt * 14),
+      2.6,
+      Paint()..color = Colors.white.withValues(alpha: 0.8 * (1 - bt)),
+    );
   }
 
   void _drawStar(Canvas canvas, Offset c, double r, Color color) {
@@ -1797,8 +2646,15 @@ class _ChoreStagePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ChoreStagePainter oldDelegate) =>
       oldDelegate.progress != progress ||
+      oldDelegate.ambientPhase != ambientPhase ||
       oldDelegate.laundryStage != laundryStage ||
       oldDelegate.completedSpots != completedSpots ||
+      oldDelegate.totalSpots != totalSpots ||
       oldDelegate.choreType != choreType ||
-      oldDelegate.actionSeed != actionSeed;
+      oldDelegate.actionSeed != actionSeed ||
+      oldDelegate.momOutfitColorHex != momOutfitColorHex ||
+      oldDelegate.hasTwinTub != hasTwinTub ||
+      oldDelegate.hasSmartWasher != hasSmartWasher ||
+      oldDelegate.dragDeltaX != dragDeltaX ||
+      oldDelegate.lastSparkleIndex != lastSparkleIndex;
 }

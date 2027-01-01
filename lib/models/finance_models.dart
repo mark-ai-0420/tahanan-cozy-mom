@@ -312,8 +312,8 @@ class SavingsGoal {
 /// Complete household finance, grocery planner, and bills state.
 class FinanceState {
   const FinanceState({
-    this.cash = 4800,
-    this.totalEarned = 4800,
+    this.cash = 2200,
+    this.totalEarned = 2200,
     this.totalSpent = 0,
     this.paydayIntervalDays = 3,
     this.nextPaydayDay = 3,
@@ -326,9 +326,11 @@ class FinanceState {
     this.savingsGoal = const SavingsGoal(
       title: 'Cozy Laptop Fund',
       targetAmount: 3200,
-      currentSaved: 1200,
+      currentSaved: 600,
     ),
   });
+
+  static const int maxOnTimeBillStreak = 5;
 
   final int cash;
   final int totalEarned;
@@ -369,7 +371,7 @@ class FinanceState {
       baseAllowance: (baseAllowance ?? this.baseAllowance).clamp(0, 1000000),
       onTimeBillStreak: (onTimeBillStreak ?? this.onTimeBillStreak).clamp(
         0,
-        999,
+        maxOnTimeBillStreak,
       ),
       bills: bills ?? this.bills,
       transactions: transactions ?? this.transactions,
@@ -397,13 +399,14 @@ class FinanceState {
   factory FinanceState.fromJson(Map<String, dynamic> json) {
     final savingsMap = readMap(json, 'savingsGoal');
     return FinanceState(
-      cash: readInt(json, 'cash', 4800).clamp(0, 10000000),
-      totalEarned: readInt(json, 'totalEarned', 4800),
+      cash: readInt(json, 'cash', 2200).clamp(0, 10000000),
+      totalEarned: readInt(json, 'totalEarned', 2200),
       totalSpent: readInt(json, 'totalSpent', 0),
       paydayIntervalDays: readInt(json, 'paydayIntervalDays', 3).clamp(1, 30),
       nextPaydayDay: readInt(json, 'nextPaydayDay', 3).clamp(1, 99999),
       baseAllowance: readInt(json, 'baseAllowance', 3500).clamp(0, 1000000),
-      onTimeBillStreak: readInt(json, 'onTimeBillStreak', 0).clamp(0, 999),
+      onTimeBillStreak:
+          readInt(json, 'onTimeBillStreak', 0).clamp(0, maxOnTimeBillStreak),
       bills: readObjectList(json, 'bills')
           .map(HouseholdBill.fromJson)
           .toList(),
@@ -416,7 +419,7 @@ class FinanceState {
           ? const SavingsGoal(
               title: 'Cozy Laptop Fund',
               targetAmount: 3200,
-              currentSaved: 1200,
+              currentSaved: 600,
             )
           : SavingsGoal.fromJson(savingsMap),
     );

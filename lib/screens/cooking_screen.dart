@@ -8,6 +8,7 @@ import 'package:tahanan_cozy_mom/rendering/character_painter.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
 import 'package:tahanan_cozy_mom/state/game_controller.dart';
 import 'package:tahanan_cozy_mom/widgets/cozy_widgets.dart';
+import 'package:tahanan_cozy_mom/widgets/item_artwork.dart';
 
 class _FlyingIngredient {
   const _FlyingIngredient({
@@ -24,10 +25,10 @@ class _FlyingIngredient {
 enum _CookingFilter { all, readyNow, toddlerFav, husbandFav, dateSpecial }
 
 extension on _CookingFilter {
-  String get label {
+  String labelFor(int allCount) {
     switch (this) {
       case _CookingFilter.all:
-        return 'All (14)';
+        return 'All ($allCount)';
       case _CookingFilter.readyNow:
         return 'Ready';
       case _CookingFilter.toddlerFav:
@@ -42,6 +43,20 @@ extension on _CookingFilter {
 
 enum _CookStage { prep, simmer, serve }
 
+bool _isPorridgeOrSoupRecipe(Recipe recipe) {
+  return switch (recipe.id) {
+    'champorado' ||
+    'arroz_caldo' ||
+    'oatmeal_saba' ||
+    'kalabasa_soup' ||
+    'sinigang' ||
+    'chicken_tinola' ||
+    'nilagang_baka' =>
+      true,
+    _ => false,
+  };
+}
+
 /// Recipe Book + 3-step Cozy Cooking Mini-Game (Prep -> Simmer & Stir -> Serve).
 class CookingScreen extends StatefulWidget {
   const CookingScreen({
@@ -49,11 +64,13 @@ class CookingScreen extends StatefulWidget {
     required this.controller,
     required this.audio,
     this.onOpenGrocery,
+    this.isDocked = false,
   });
 
   final GameController controller;
   final CozyAudioService audio;
   final VoidCallback? onOpenGrocery;
+  final bool isDocked;
 
   @override
   State<CookingScreen> createState() => _CookingScreenState();
@@ -73,8 +90,13 @@ class _CookingScreenState extends State<CookingScreen>
   double _sceneTime = 0.0;
   double _lastChopBurst = -10.0;
   double _lastStirBurst = -10.0;
+  double _serveEnteredAt = -10.0;
   double _stirAngle = 0.0;
   String? _serveFeedback;
+
+  // Scroll fade hint on filter chips so "Date" never clips silently at 360px.
+  final ScrollController _filterScroll = ScrollController();
+  bool _showFilterRightFade = false;
 
   @override
   void initState() {
@@ -85,10 +107,22 @@ class _CookingScreenState extends State<CookingScreen>
     )
       ..addListener(_onMeterTick)
       ..repeat(reverse: true);
+    _filterScroll.addListener(_updateFilterFade);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateFilterFade());
+  }
+
+  void _updateFilterFade() {
+    if (!mounted || !_filterScroll.hasClients) return;
+    final pos = _filterScroll.position;
+    final hasMore = pos.maxScrollExtent > 4 && pos.pixels < pos.maxScrollExtent - 4;
+    if (hasMore != _showFilterRightFade) {
+      setState(() => _showFilterRightFade = hasMore);
+    }
   }
 
   void _onMeterTick() {
-    final delta = (_meterController.value - _prevMeterVal).abs() * 2.2;
+    final durSec = (_meterController.duration?.inMilliseconds ?? 2200) / 1000.0;
+    final delta = (_meterController.value - _prevMeterVal).abs() * durSec;
     _prevMeterVal = _meterController.value;
     if (delta > 0 && delta < 1.0) {
       _sceneTime += delta;
@@ -99,10 +133,29 @@ class _CookingScreenState extends State<CookingScreen>
     }
   }
 
+  Duration _durationForRecipe(Recipe recipe) {
+    final speedFactor = (1.0 -
+            (recipe.unlockLevel - 1) * 0.14 -
+            ((recipe.cookTimeSeconds - 5).clamp(0, 10) * 0.025))
+        .clamp(0.56, 1.0);
+    final ms = (2400 * speedFactor).round().clamp(1180, 2500);
+    return Duration(milliseconds: ms);
+  }
+
+  (double, double) _sweetSpotRange() {
+    final bonus = widget.controller.cookingSweetSpotBonus.clamp(0.0, 0.14);
+    final halfWidth = (0.16 + bonus * 0.5).clamp(0.16, 0.23);
+    final minVal = (0.5 - halfWidth).clamp(0.18, 0.34);
+    final maxVal = (0.5 + halfWidth).clamp(0.66, 0.82);
+    return (minVal, maxVal);
+  }
+
   @override
   void dispose() {
     _meterController.removeListener(_onMeterTick);
     _meterController.dispose();
+    _filterScroll.removeListener(_updateFilterFade);
+    _filterScroll.dispose();
     super.dispose();
   }
 
@@ -118,14 +171,51 @@ class _CookingScreenState extends State<CookingScreen>
     return ownedAppliances.contains(recipe.requiredApplianceId);
   }
 
+  int _effectiveEnergyCost(Recipe recipe, List<String> ownedAppliances) {
+    final cookDiscount =
+        AppliancesCatalog.totalCookingEnergyDiscount(ownedAppliances);
+    return (recipe.energyCost * (1.0 - cookDiscount)).round().clamp(2, 40);
+  }
+
   bool _canCookRecipe(Recipe recipe, GameState state) {
     return state.momStats.level >= recipe.unlockLevel &&
         _hasRequiredAppliance(recipe, state.ownedApplianceIds) &&
         _hasAllIngredients(recipe, state.pantry);
   }
 
+  void _showSnack(String message, {Color? bg}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: bg ?? CozyPalette.terracotta,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 2400),
+        ),
+      );
+  }
+
   void _startCooking(Recipe recipe) {
+    final state = widget.controller.state;
+    final cost = _effectiveEnergyCost(recipe, state.ownedApplianceIds);
+    if (state.momStats.energy < cost) {
+      widget.audio.playTap();
+      _showSnack(
+        'Need $cost⚡ for ${recipe.name} — take a quick kape break first! ☕',
+        bg: CozyPalette.honeyWood,
+      );
+      return;
+    }
+
     widget.audio.playTap();
+    final nextDur = _durationForRecipe(recipe);
+    if (_meterController.duration != nextDur) {
+      _meterController.duration = nextDur;
+      _meterController.repeat(reverse: true);
+    }
+
     setState(() {
       _activeRecipe = recipe;
       _stage = _CookStage.prep;
@@ -136,6 +226,7 @@ class _CookingScreenState extends State<CookingScreen>
       _serveFeedback = null;
       _lastChopBurst = -10.0;
       _lastStirBurst = -10.0;
+      _serveEnteredAt = -10.0;
     });
   }
 
@@ -146,6 +237,7 @@ class _CookingScreenState extends State<CookingScreen>
       _cookedDish = null;
       _flyingSlices.clear();
       _serveFeedback = null;
+      _serveEnteredAt = -10.0;
     });
   }
 
@@ -175,9 +267,11 @@ class _CookingScreenState extends State<CookingScreen>
   }
 
   MealQuality _evaluateStir(double needle) {
-    // Forgiving sweet spot — never burns!
-    if (needle >= 0.34 && needle <= 0.66) return MealQuality.masterpiece;
-    if (needle >= 0.16 && needle <= 0.84) return MealQuality.delicious;
+    final (sweetMin, sweetMax) = _sweetSpotRange();
+    if (needle >= sweetMin && needle <= sweetMax) {
+      return MealQuality.masterpiece;
+    }
+    if (needle >= 0.14 && needle <= 0.86) return MealQuality.delicious;
     return MealQuality.warm;
   }
 
@@ -217,8 +311,12 @@ class _CookingScreenState extends State<CookingScreen>
         setState(() {
           _cookedDish = dish;
           _stage = _CookStage.serve;
+          _serveEnteredAt = _sceneTime;
         });
       } else {
+        final errMsg = widget.controller.lastFeedbackMessage ??
+            'Could not finish ${recipe.name} — check ingredients & energy.';
+        _showSnack(errMsg, bg: CozyPalette.terracotta);
         _exitMiniGame();
       }
     }
@@ -227,25 +325,27 @@ class _CookingScreenState extends State<CookingScreen>
   void _pinMissing(Recipe recipe) {
     widget.audio.playTap();
     widget.controller.pinRecipeToGroceryList(recipe.id);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Added missing ingredients for ${recipe.name} to list!'),
-        backgroundColor: CozyPalette.sage,
-        behavior: SnackBarBehavior.floating,
-        action: widget.onOpenGrocery == null
-            ? null
-            : SnackBarAction(
-                label: 'Market',
-                textColor: CozyPalette.cream,
-                onPressed: () {
-                  if (Navigator.of(context).canPop()) {
-                    Navigator.of(context).pop();
-                  }
-                  widget.onOpenGrocery?.call();
-                },
-              ),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Added missing ingredients for ${recipe.name} to list!'),
+          backgroundColor: CozyPalette.sage,
+          behavior: SnackBarBehavior.floating,
+          action: widget.onOpenGrocery == null
+              ? null
+              : SnackBarAction(
+                  label: 'Market',
+                  textColor: CozyPalette.cream,
+                  onPressed: () {
+                    if (Navigator.of(context).canPop()) {
+                      Navigator.of(context).pop();
+                    }
+                    widget.onOpenGrocery?.call();
+                  },
+                ),
+        ),
+      );
   }
 
   @override
@@ -255,6 +355,66 @@ class _CookingScreenState extends State<CookingScreen>
       builder: (context, _) {
         final state = widget.controller.state;
         final active = _activeRecipe;
+        final body = AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          child: active == null
+              ? _buildRecipeBook(state)
+              : _buildMiniGame(active, state),
+        );
+
+        // When docked inside HomeScreen's side panel, avoid duplicating the
+        // outer "Cozy Kitchen" header bar!
+        if (widget.isDocked) {
+          return Material(
+            color: CozyPalette.cream,
+            child: Column(
+              children: [
+                if (active != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 6, 10, 2),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(
+                            Icons.arrow_back_rounded,
+                            color: CozyPalette.cocoaInk,
+                          ),
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 40,
+                          ),
+                          onPressed: _exitMiniGame,
+                        ),
+                        Expanded(
+                          child: Text(
+                            active.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: CozyPalette.cocoaInk,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        CozyPillBadge(
+                          label:
+                              '${state.momStats.energy.round()}/${state.momStats.maxEnergy.round()}',
+                          icon: Icons.bolt_rounded,
+                          backgroundColor:
+                              CozyPalette.warmAmber.withValues(alpha: 0.28),
+                          borderColor:
+                              CozyPalette.warmAmber.withValues(alpha: 0.6),
+                          fontSize: 11,
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(child: body),
+              ],
+            ),
+          );
+        }
 
         return Scaffold(
           backgroundColor: CozyPalette.cream,
@@ -299,12 +459,7 @@ class _CookingScreenState extends State<CookingScreen>
               ),
             ],
           ),
-          body: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            child: active == null
-                ? _buildRecipeBook(state)
-                : _buildMiniGame(active, state),
-          ),
+          body: body,
         );
       },
     );
@@ -317,6 +472,7 @@ class _CookingScreenState extends State<CookingScreen>
     final cookBonus = AppliancesCatalog.totalCookingQualityBonus(
       state.ownedApplianceIds,
     );
+    final sweetBonusPct = (widget.controller.cookingSweetSpotBonus * 100).round();
 
     final recipes = RecipesCatalog.all.where((r) {
       switch (_filter) {
@@ -333,13 +489,43 @@ class _CookingScreenState extends State<CookingScreen>
       }
     }).toList();
 
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateFilterFade());
+
     return Column(
       key: const ValueKey('recipe_book'),
       children: [
-        // Appliance buff summary if any owned
-        if (cookDiscount > 0 || cookBonus > 0)
+        if (widget.isDocked)
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+            child: Row(
+              children: [
+                Text(
+                  '${RecipesCatalog.all.length} recipes',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: CozyPalette.cocoaInk.withValues(alpha: 0.68),
+                  ),
+                ),
+                const Spacer(),
+                CozyPillBadge(
+                  label:
+                      '${state.momStats.energy.round()}/${state.momStats.maxEnergy.round()}',
+                  icon: Icons.bolt_rounded,
+                  backgroundColor: CozyPalette.warmAmber.withValues(alpha: 0.28),
+                  borderColor: CozyPalette.warmAmber.withValues(alpha: 0.6),
+                  fontSize: 11,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                ),
+              ],
+            ),
+          ),
+
+        // Appliance buff summary if any owned
+        if (cookDiscount > 0 || cookBonus > 0 || sweetBonusPct > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
             child: CozyCard(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               color: CozyPalette.mint.withValues(alpha: 0.3),
@@ -355,7 +541,14 @@ class _CookingScreenState extends State<CookingScreen>
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Kitchen Helpers: -${(cookDiscount * 100).round()}% energy  ·  +${(cookBonus * 100).round()}% quality',
+                      [
+                        if (cookDiscount > 0)
+                          '-${(cookDiscount * 100).round()}% energy',
+                        if (cookBonus > 0)
+                          '+${(cookBonus * 100).round()}% quality',
+                        if (sweetBonusPct > 0)
+                          '+$sweetBonusPct% sweet spot',
+                      ].join('  ·  '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -370,39 +563,71 @@ class _CookingScreenState extends State<CookingScreen>
             ),
           ),
 
-        // Filter chips
+        // Filter chips with right-edge scroll fade so "Date" never clips silently.
         SizedBox(
           height: 44,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            itemCount: _CookingFilter.values.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 6),
-            itemBuilder: (context, index) {
-              final f = _CookingFilter.values[index];
-              final selected = _filter == f;
-              return ChoiceChip(
-                label: Text(
-                  f.label,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: selected
-                        ? CozyPalette.cardSurface
-                        : CozyPalette.cocoaInk,
+          child: Stack(
+            children: [
+              ListView.separated(
+                controller: _filterScroll,
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(12, 4, 28, 4),
+                itemCount: _CookingFilter.values.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (context, index) {
+                  final f = _CookingFilter.values[index];
+                  final selected = _filter == f;
+                  return ChoiceChip(
+                    label: Text(
+                      f.labelFor(RecipesCatalog.all.length),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: selected
+                            ? CozyPalette.cardSurface
+                            : CozyPalette.cocoaInk,
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: CozyPalette.terracotta,
+                    backgroundColor: CozyPalette.cardSurface,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) {
+                      widget.audio.playTap();
+                      setState(() => _filter = f);
+                    },
+                  );
+                },
+              ),
+              if (_showFilterRightFade)
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 30,
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            CozyPalette.cream.withValues(alpha: 0.0),
+                            CozyPalette.cream,
+                          ],
+                        ),
+                      ),
+                      alignment: Alignment.centerRight,
+                      child: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: CozyPalette.cocoaInk,
+                      ),
+                    ),
                   ),
                 ),
-                selected: selected,
-                selectedColor: CozyPalette.terracotta,
-                backgroundColor: CozyPalette.cardSurface,
-                showCheckmark: false,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) {
-                  widget.audio.playTap();
-                  setState(() => _filter = f);
-                },
-              );
-            },
+            ],
           ),
         ),
 
@@ -421,15 +646,18 @@ class _CookingScreenState extends State<CookingScreen>
               final canCook = levelUnlocked && hasApp && hasIngs;
               final pinned = state.finance.pinnedRecipeIds.contains(recipe.id);
               final effectiveCost =
-                  (recipe.energyCost * (1.0 - cookDiscount)).round().clamp(2, 40);
+                  _effectiveEnergyCost(recipe, state.ownedApplianceIds);
+              final lowEnergy = state.momStats.energy < effectiveCost;
               final tint = CozyPalette.colorFromHex(recipe.accentColorHex);
               final missingAny = !hasIngs;
 
               return CozyCard(
                 padding: const EdgeInsets.all(12),
-                borderColor: canCook
+                borderColor: canCook && !lowEnergy
                     ? CozyPalette.sage.withValues(alpha: 0.7)
-                    : CozyPalette.softBorder,
+                    : (!levelUnlocked
+                        ? CozyPalette.errorSoft.withValues(alpha: 0.4)
+                        : CozyPalette.softBorder),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -437,21 +665,19 @@ class _CookingScreenState extends State<CookingScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Container(
-                          width: 46,
-                          height: 46,
                           decoration: BoxDecoration(
-                            color: tint.withValues(alpha: 0.35),
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: tint.withValues(alpha: 0.8),
                             ),
                           ),
-                          child: const Center(
-                            child: Icon(
-                              Icons.soup_kitchen_rounded,
-                              color: CozyPalette.cocoaInk,
-                              size: 24,
-                            ),
+                          child: RecipeArtwork(
+                            recipeId: recipe.id,
+                            size: 46,
+                            fallbackColor: CozyPalette.cocoaInk,
+                            backgroundColor: tint.withValues(alpha: 0.35),
+                            borderRadius: 13,
+                            padding: 4,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -482,6 +708,10 @@ class _CookingScreenState extends State<CookingScreen>
                                         ? CozyPalette.cream
                                         : CozyPalette.errorSoft
                                             .withValues(alpha: 0.25),
+                                    borderColor: levelUnlocked
+                                        ? CozyPalette.softBorder
+                                        : CozyPalette.terracotta
+                                            .withValues(alpha: 0.5),
                                     fontSize: 10,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 6,
@@ -519,8 +749,14 @@ class _CookingScreenState extends State<CookingScreen>
                                   ),
                                   CozyPillBadge(
                                     label: '-$effectiveCost⚡',
-                                    backgroundColor: CozyPalette.peach
-                                        .withValues(alpha: 0.35),
+                                    backgroundColor: lowEnergy
+                                        ? CozyPalette.errorSoft
+                                            .withValues(alpha: 0.35)
+                                        : CozyPalette.peach
+                                            .withValues(alpha: 0.35),
+                                    borderColor: lowEnergy
+                                        ? CozyPalette.terracotta
+                                        : CozyPalette.softBorder,
                                     fontSize: 10,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 6,
@@ -535,11 +771,13 @@ class _CookingScreenState extends State<CookingScreen>
                       ],
                     ),
                     const SizedBox(height: 6),
-                    // Favorites & required appliance badges
+                    // Favorites, level/energy warnings & required appliance badges
                     if (recipe.toddlerFavorite ||
                         recipe.husbandFavorite ||
                         recipe.isDateSpecial ||
-                        !hasApp)
+                        !hasApp ||
+                        !levelUnlocked ||
+                        (canCook && lowEnergy))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Wrap(
@@ -574,8 +812,20 @@ class _CookingScreenState extends State<CookingScreen>
                               CozyPillBadge(
                                 label: 'Date Special',
                                 icon: Icons.auto_awesome_rounded,
-                                backgroundColor: CozyPalette.lavenderNight
-                                    .withValues(alpha: 0.25),
+                                backgroundColor: const Color(0xFFEEE8FA),
+                                borderColor: const Color(0xFFC5B4E3),
+                                fontSize: 10,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                              ),
+                            if (!levelUnlocked)
+                              CozyPillBadge(
+                                label: 'Unlocks at Mom Lv.${recipe.unlockLevel}',
+                                icon: Icons.lock_rounded,
+                                backgroundColor: CozyPalette.errorSoft
+                                    .withValues(alpha: 0.22),
                                 fontSize: 10,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -589,6 +839,18 @@ class _CookingScreenState extends State<CookingScreen>
                                 icon: Icons.kitchen_rounded,
                                 backgroundColor: CozyPalette.errorSoft
                                     .withValues(alpha: 0.22),
+                                fontSize: 10,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                              ),
+                            if (canCook && lowEnergy)
+                              CozyPillBadge(
+                                label: 'Low energy — need $effectiveCost⚡',
+                                icon: Icons.coffee_rounded,
+                                backgroundColor: CozyPalette.butterYellow,
+                                borderColor: CozyPalette.warmAmber,
                                 fontSize: 10,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -646,9 +908,10 @@ class _CookingScreenState extends State<CookingScreen>
                     ),
                     const SizedBox(height: 8),
 
-                    // Action row
+                    // Action row (>= 40px Cook! target)
                     Wrap(
                       alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       spacing: 8,
                       runSpacing: 6,
                       children: [
@@ -659,7 +922,7 @@ class _CookingScreenState extends State<CookingScreen>
                               pinned
                                   ? Icons.playlist_add_check_rounded
                                   : Icons.playlist_add_rounded,
-                              size: 15,
+                              size: 16,
                             ),
                             label: Text(
                               pinned ? 'On List' : 'Add Missing to List',
@@ -675,27 +938,56 @@ class _CookingScreenState extends State<CookingScreen>
                               ),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
-                                vertical: 6,
+                                vertical: 8,
                               ),
-                              minimumSize: const Size(0, 34),
+                              minimumSize: const Size(0, 40),
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
                             ),
                           ),
-                        CozyPrimaryButton(
-                          label: !levelUnlocked
-                              ? 'Unlock Lv.${recipe.unlockLevel}'
-                              : (!hasApp
-                                  ? 'Need Appliance'
-                                  : (hasIngs ? 'Cook!' : 'Missing Items')),
-                          icon: canCook
-                              ? Icons.local_fire_department_rounded
-                              : Icons.lock_outline_rounded,
-                          compact: true,
+                        ElevatedButton.icon(
                           onPressed:
                               canCook ? () => _startCooking(recipe) : null,
+                          icon: Icon(
+                            canCook
+                                ? Icons.local_fire_department_rounded
+                                : Icons.lock_outline_rounded,
+                            size: 17,
+                          ),
+                          label: Text(
+                            !levelUnlocked
+                                ? 'Unlock Lv.${recipe.unlockLevel}'
+                                : (!hasApp
+                                    ? 'Need Appliance'
+                                    : (hasIngs ? 'Cook!' : 'Missing Items')),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: lowEnergy
+                                ? CozyPalette.honeyWood
+                                : CozyPalette.terracotta,
+                            foregroundColor: CozyPalette.cardSurface,
+                            disabledBackgroundColor: CozyPalette.softBorder,
+                            disabledForegroundColor:
+                                CozyPalette.cocoaInk.withValues(alpha: 0.5),
+                            elevation: canCook ? 1.5 : 0,
+                            minimumSize: const Size(0, 40),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 9,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -791,7 +1083,7 @@ class _CookingScreenState extends State<CookingScreen>
           ),
           const SizedBox(height: 12),
 
-          // Animated kitchen prep stage: Mom + chopping board + flying slices + palayok
+          // Dish-aware animated kitchen prep stage
           AnimatedBuilder(
             animation: _meterController,
             builder: (context, _) => _AnimatedKitchenStage(
@@ -861,6 +1153,8 @@ class _CookingScreenState extends State<CookingScreen>
 
   Widget _buildSimmerStep(Recipe recipe, GameState state) {
     final stirCount = _stirResults.length;
+    final (sweetMin, sweetMax) = _sweetSpotRange();
+    final bonusPct = (widget.controller.cookingSweetSpotBonus * 100).round();
 
     return CozyCard(
       padding: const EdgeInsets.all(14),
@@ -876,7 +1170,9 @@ class _CookingScreenState extends State<CookingScreen>
           ),
           const SizedBox(height: 4),
           Text(
-            'Tap Stir inside the golden glow — cozy kitchens never burn!',
+            bonusPct > 0
+                ? 'Kitchen helpers widened your golden glow (+$bonusPct%)!'
+                : 'Tap Stir inside the golden glow — cozy kitchens never burn!',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 12,
@@ -885,7 +1181,7 @@ class _CookingScreenState extends State<CookingScreen>
           ),
           const SizedBox(height: 12),
 
-          // Animated simmering clay pot + flickering flame + circular sandok ladle
+          // Dish-aware simmering stage with hit-stop squash
           AnimatedBuilder(
             animation: _meterController,
             builder: (context, _) => _AnimatedKitchenStage(
@@ -904,7 +1200,7 @@ class _CookingScreenState extends State<CookingScreen>
           ),
           const SizedBox(height: 14),
 
-          // Gentle oscillating warmth meter
+          // Oscillating warmth meter with appliance-widened sweet spot
           AnimatedBuilder(
             animation: _meterController,
             builder: (context, _) {
@@ -932,10 +1228,10 @@ class _CookingScreenState extends State<CookingScreen>
                                 ),
                               ),
                             ),
-                            // Delicious zone (0.16..0.84)
+                            // Delicious zone (0.14..0.86)
                             Positioned(
-                              left: width * 0.16,
-                              width: width * 0.68,
+                              left: width * 0.14,
+                              width: width * 0.72,
                               child: Container(
                                 height: 18,
                                 decoration: BoxDecoration(
@@ -945,10 +1241,10 @@ class _CookingScreenState extends State<CookingScreen>
                                 ),
                               ),
                             ),
-                            // Masterpiece sweet spot (0.34..0.66)
+                            // Widened Masterpiece sweet spot
                             Positioned(
-                              left: width * 0.34,
-                              width: width * 0.32,
+                              left: width * sweetMin,
+                              width: width * (sweetMax - sweetMin),
                               child: Container(
                                 height: 18,
                                 decoration: BoxDecoration(
@@ -1060,6 +1356,10 @@ class _CookingScreenState extends State<CookingScreen>
         .where((d) => d.dishId == dishSnapshot.dishId)
         .firstOrNull;
     final servingsLeft = liveDish?.servingsRemaining ?? 0;
+    final isDinnerWindow = state.minuteOfDay >= 1020 && state.minuteOfDay <= 1320;
+    final nextDate = state.phone.plannedDates
+        .where((d) => !d.isCelebrated)
+        .firstOrNull;
 
     final qualityTitle = switch (dishSnapshot.quality) {
       MealQuality.warm => 'Warm & Comforting!',
@@ -1085,6 +1385,8 @@ class _CookingScreenState extends State<CookingScreen>
               totalCount: recipe.ingredients.length,
               flyingSlices: const [],
               stirCount: 3,
+              dishQuality: dishSnapshot.quality,
+              serveReveal: ((_sceneTime - _serveEnteredAt) / 0.95).clamp(0.0, 1.0),
             ),
           ),
           const SizedBox(height: 10),
@@ -1160,7 +1462,7 @@ class _CookingScreenState extends State<CookingScreen>
                     if (ok) {
                       widget.audio.playHeart();
                       setState(() {
-                        _serveFeedback =
+                        _serveFeedback = widget.controller.lastFeedbackMessage ??
                             'Served warm ${dishSnapshot.name} to ${state.toddler.name}!';
                       });
                     }
@@ -1180,13 +1482,94 @@ class _CookingScreenState extends State<CookingScreen>
                     if (ok) {
                       widget.audio.playHeart();
                       setState(() {
-                        _serveFeedback =
+                        _serveFeedback = widget.controller.lastFeedbackMessage ??
                             'Packed loving baon for ${state.phone.husbandName}!';
                       });
                     }
                   }
                 : null,
           ),
+          const SizedBox(height: 8),
+          CozyPrimaryButton(
+            label: isDinnerWindow
+                ? 'Serve Family Dinner'
+                : 'Serve Family Dinner (5–10 PM)',
+            icon: Icons.dinner_dining_rounded,
+            backgroundColor: const Color(0xFFB27B3B),
+            expanded: true,
+            onPressed: servingsLeft > 0 && isDinnerWindow
+                ? () {
+                    final ok = widget.controller
+                        .serveFamilyDinner(dishSnapshot.dishId);
+                    if (ok) {
+                      widget.audio.playHeart();
+                      setState(() {
+                        _serveFeedback = widget.controller.lastFeedbackMessage ??
+                            'Warm family dinner together!';
+                      });
+                    }
+                  }
+                : null,
+          ),
+          const SizedBox(height: 8),
+          CozyPrimaryButton(
+            label: 'Eat (Mom +25 ⚡)',
+            icon: Icons.bolt_rounded,
+            backgroundColor: const Color(0xFF4A8BB0),
+            expanded: true,
+            onPressed: servingsLeft > 0
+                ? () {
+                    final ok =
+                        widget.controller.eatDishAsMom(dishSnapshot.dishId);
+                    if (ok) {
+                      widget.audio.playSuccess();
+                      setState(() {
+                        _serveFeedback = widget.controller.lastFeedbackMessage ??
+                            'Yum! +25 Mom Energy & +10 XP!';
+                      });
+                    }
+                  }
+                : null,
+          ),
+          if (dishSnapshot.isDateSpecial) ...[
+            const SizedBox(height: 8),
+            CozyPrimaryButton(
+              label: nextDate != null
+                  ? 'Serve for Date Night 💕'
+                  : 'Serve for Date Night (Plan in Phone)',
+              icon: Icons.favorite_rounded,
+              backgroundColor: const Color(0xFF9C7EB8),
+              expanded: true,
+              onPressed: servingsLeft > 0
+                  ? () {
+                      if (nextDate == null) {
+                        widget.audio.playTap();
+                        setState(() {
+                          _serveFeedback =
+                              'Plan a Date Night in Phone → Date Planner to celebrate with ${dishSnapshot.name}! 💕';
+                        });
+                        return;
+                      }
+                      final mem = widget.controller.celebratePlannedDate(
+                        nextDate.id,
+                        allowEarly: true,
+                      );
+                      if (mem != null) {
+                        widget.audio.playHeart();
+                        setState(() {
+                          _serveFeedback =
+                              widget.controller.lastFeedbackMessage ??
+                                  'Romantic Date Night memory unlocked! 💕';
+                        });
+                      } else if (widget.controller.lastFeedbackMessage != null) {
+                        setState(() {
+                          _serveFeedback = widget.controller.lastFeedbackMessage;
+                        });
+                      }
+                    }
+                  : null,
+            ),
+          ],
           const SizedBox(height: 8),
           CozyPrimaryButton(
             label: servingsLeft > 0 ? 'Save in Fridge' : 'Back to Kitchen',
@@ -1215,6 +1598,8 @@ class _AnimatedKitchenStage extends StatelessWidget {
     required this.totalCount,
     required this.flyingSlices,
     this.stirCount = 0,
+    this.dishQuality,
+    this.serveReveal = 1.0,
   });
 
   final _CookStage stage;
@@ -1228,10 +1613,12 @@ class _AnimatedKitchenStage extends StatelessWidget {
   final int totalCount;
   final List<_FlyingIngredient> flyingSlices;
   final int stirCount;
+  final MealQuality? dishQuality;
+  final double serveReveal;
 
   @override
   Widget build(BuildContext context) {
-    final stageHeight = stage == _CookStage.serve ? 132.0 : 150.0;
+    final stageHeight = stage == _CookStage.serve ? 136.0 : 150.0;
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: Container(
@@ -1244,6 +1631,9 @@ class _AnimatedKitchenStage extends StatelessWidget {
         child: CustomPaint(
           painter: _KitchenStagePainter(
             stage: stage,
+            recipeId: recipe.id,
+            requiredApplianceId: recipe.requiredApplianceId,
+            useStirringPrep: _isPorridgeOrSoupRecipe(recipe),
             dishAccent: CozyPalette.colorFromHex(recipe.accentColorHex),
             momOutfitColorHex: momOutfitColorHex,
             timeSeconds: timeSeconds,
@@ -1254,6 +1644,8 @@ class _AnimatedKitchenStage extends StatelessWidget {
             totalCount: totalCount,
             flyingSlices: flyingSlices,
             stirCount: stirCount,
+            dishQuality: dishQuality,
+            serveReveal: serveReveal,
           ),
         ),
       ),
@@ -1264,6 +1656,9 @@ class _AnimatedKitchenStage extends StatelessWidget {
 class _KitchenStagePainter extends CustomPainter {
   _KitchenStagePainter({
     required this.stage,
+    required this.recipeId,
+    required this.requiredApplianceId,
+    required this.useStirringPrep,
     required this.dishAccent,
     required this.momOutfitColorHex,
     required this.timeSeconds,
@@ -1274,9 +1669,14 @@ class _KitchenStagePainter extends CustomPainter {
     required this.totalCount,
     required this.flyingSlices,
     required this.stirCount,
+    required this.dishQuality,
+    required this.serveReveal,
   });
 
   final _CookStage stage;
+  final String recipeId;
+  final String? requiredApplianceId;
+  final bool useStirringPrep;
   final Color dishAccent;
   final String momOutfitColorHex;
   final double timeSeconds;
@@ -1287,6 +1687,8 @@ class _KitchenStagePainter extends CustomPainter {
   final int totalCount;
   final List<_FlyingIngredient> flyingSlices;
   final int stirCount;
+  final MealQuality? dishQuality;
+  final double serveReveal;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1344,10 +1746,16 @@ class _KitchenStagePainter extends CustomPainter {
     // 2. Chibi Mom standing behind the kitchen counter
     final momFoot = Offset(w * 0.20, counterY + 20);
     final bubble = switch (stage) {
-      _CookStage.prep =>
-        tossedCount >= totalCount ? 'Ready! ✨' : 'Chop, chop!',
+      _CookStage.prep => tossedCount >= totalCount
+          ? 'Ready! ✨'
+          : (requiredApplianceId == 'blender'
+              ? 'Blend smooth!'
+              : (requiredApplianceId == 'air_fryer'
+                  ? 'Crisp & warm!'
+                  : (useStirringPrep ? 'Swirl & stir!' : 'Chop, chop!'))),
       _CookStage.simmer => stirCount > 0 ? 'Smells so good!' : 'Simmer...',
-      _CookStage.serve => 'Kain na! 💛',
+      _CookStage.serve =>
+        dishQuality == MealQuality.masterpiece ? 'Sarap! 💛' : 'Kain na! 💛',
     };
     CharacterPainter.paintMom(
       canvas,
@@ -1359,8 +1767,7 @@ class _KitchenStagePainter extends CustomPainter {
           ? CharacterPose.waving
           : CharacterPose.cooking,
     );
-    // Draw speech bubble lifted ~12px clear of Mom's hair bun.
-    _paintElevatedBubble(canvas, Offset(momFoot.dx, 18), bubble);
+    _paintElevatedBubble(canvas, w, Offset(momFoot.dx, 18), bubble);
 
     // 3. Fully opaque honey-wood kitchen counter surface & front lip
     canvas.drawRect(
@@ -1389,93 +1796,213 @@ class _KitchenStagePainter extends CustomPainter {
   }
 
   void _paintPrepProps(Canvas canvas, double w, double h, double counterY) {
-    // Wooden chopping board on left-center of counter
-    final boardCenter = Offset(w * 0.48, counterY + 18);
-    final boardRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: boardCenter, width: 70, height: 18),
-      const Radius.circular(6),
-    );
-    canvas.drawRRect(
-      boardRect,
-      Paint()..color = const Color(0xFFE7C89E),
-    );
-    canvas.drawRRect(
-      boardRect,
-      CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.42),
-    );
+    final sourceCenter = Offset(w * 0.48, counterY + 14);
+    final potCenter = Offset(w * 0.78, counterY + 8);
 
-    // Fresh veggie slices on board
-    final sliceColors = [
-      CozyPalette.leafGreen,
-      CozyPalette.warmAmber,
-      CozyPalette.terracotta,
-    ];
-    for (var i = 0; i < 3; i++) {
+    if (requiredApplianceId == 'blender') {
+      // Blender cup swirling pastel fruit waves
+      final base = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: sourceCenter.translate(0, 6),
+          width: 44,
+          height: 16,
+        ),
+        const Radius.circular(6),
+      );
+      canvas.drawRRect(base, Paint()..color = CozyPalette.cardSurface);
+      canvas.drawRRect(
+        base,
+        CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45),
+      );
+      final cup = Path()
+        ..moveTo(sourceCenter.dx - 16, sourceCenter.dy - 2)
+        ..lineTo(sourceCenter.dx - 20, sourceCenter.dy - 36)
+        ..lineTo(sourceCenter.dx + 20, sourceCenter.dy - 36)
+        ..lineTo(sourceCenter.dx + 16, sourceCenter.dy - 2)
+        ..close();
+      canvas.drawPath(cup, Paint()..color = dishAccent.withValues(alpha: 0.78));
+      canvas.drawPath(
+        cup,
+        CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45),
+      );
+      // Swirling wave inside blender
+      final wave = Path();
+      for (var i = 0; i <= 12; i++) {
+        final t = i / 12.0;
+        final wx = sourceCenter.dx - 16 + t * 32;
+        final wy = sourceCenter.dy -
+            22 +
+            math.sin(timeSeconds * 8.0 + t * math.pi * 2) * 3.5;
+        if (i == 0) {
+          wave.moveTo(wx, wy);
+        } else {
+          wave.lineTo(wx, wy);
+        }
+      }
+      canvas.drawPath(
+        wave,
+        Paint()
+          ..color = CozyPalette.cream.withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+      _paintPalayok(canvas, potCenter, showBroth: tossedCount > 0);
+    } else if (requiredApplianceId == 'air_fryer') {
+      // Compact pastel air-fryer basket glowing warm inside
+      final body = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: sourceCenter.translate(0, -14),
+          width: 48,
+          height: 46,
+        ),
+        const Radius.circular(12),
+      );
+      canvas.drawRRect(body, Paint()..color = const Color(0xFFF3E2DC));
+      canvas.drawRRect(
+        body,
+        CozyPalette.outlinePaint(strokeWidth: 1.2, alpha: 0.45),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: sourceCenter.translate(0, -2),
+            width: 34,
+            height: 20,
+          ),
+          const Radius.circular(6),
+        ),
+        Paint()
+          ..color = CozyPalette.warmAmber.withValues(
+            alpha: 0.35 + math.sin(timeSeconds * 5.0) * 0.15,
+          ),
+      );
+      _paintSteam(canvas, potCenter.translate(0, -24), 3, 0.95);
+      _paintPalayok(canvas, potCenter, showBroth: tossedCount > 0);
+    } else if (useStirringPrep) {
+      // Dish-aware palayok stirring waves for champorado, soups & porridge!
+      final waveCenter = sourceCenter.translate(0, -2);
+      canvas.drawOval(
+        Rect.fromCenter(center: waveCenter, width: 58, height: 18),
+        Paint()..color = const Color(0xFFF3EBDF),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: waveCenter, width: 58, height: 18),
+        CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.42),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: waveCenter, width: 46, height: 12),
+        Paint()..color = dishAccent.withValues(alpha: 0.85),
+      );
+      final ripplePhase = (timeSeconds * 1.4) % 1.0;
       canvas.drawOval(
         Rect.fromCenter(
-          center: Offset(boardCenter.dx - 16 + i * 11, boardCenter.dy - 1),
-          width: 10,
-          height: 6,
+          center: waveCenter,
+          width: 14 + ripplePhase * 30,
+          height: 4 + ripplePhase * 8,
         ),
-        Paint()..color = sliceColors[i],
+        Paint()
+          ..color = CozyPalette.cream.withValues(alpha: 0.8 * (1 - ripplePhase))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
       );
+      // Gentle swirling wooden spoon
+      final sx = math.cos(timeSeconds * 4.5) * 10;
+      final sy = math.sin(timeSeconds * 4.5) * 2.5;
+      canvas.drawLine(
+        Offset(waveCenter.dx + sx, waveCenter.dy + sy),
+        Offset(waveCenter.dx + sx * 0.4 + 14, waveCenter.dy - 34),
+        Paint()
+          ..color = const Color(0xFFB58052)
+          ..strokeWidth = 4.5
+          ..strokeCap = StrokeCap.round,
+      );
+      _paintSteam(canvas, potCenter.translate(0, -24), 3, 1.0);
+      _paintPalayok(canvas, potCenter, showBroth: tossedCount > 0);
+    } else {
+      // Classic wooden chopping board for sautés, omelettes & pasta
+      final boardCenter = sourceCenter.translate(0, 4);
+      final boardRect = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: boardCenter, width: 70, height: 18),
+        const Radius.circular(6),
+      );
+      canvas.drawRRect(
+        boardRect,
+        Paint()..color = const Color(0xFFE7C89E),
+      );
+      canvas.drawRRect(
+        boardRect,
+        CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.42),
+      );
+      final sliceColors = [
+        CozyPalette.leafGreen,
+        CozyPalette.warmAmber,
+        dishAccent,
+      ];
+      for (var i = 0; i < 3; i++) {
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(boardCenter.dx - 16 + i * 11, boardCenter.dy - 1),
+            width: 10,
+            height: 6,
+          ),
+          Paint()..color = sliceColors[i],
+        );
+      }
+
+      // Animated slicing knife chopping over board
+      final chopSpeed = sinceChopBurst >= 0 && sinceChopBurst < 0.7 ? 18.0 : 5.0;
+      final chopAngle = math.sin(timeSeconds * chopSpeed) * 0.28 - 0.12;
+      canvas.save();
+      canvas.translate(boardCenter.dx + 22, boardCenter.dy - 12);
+      canvas.rotate(chopAngle);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(0, -4, 18, 7),
+          const Radius.circular(3),
+        ),
+        Paint()..color = CozyPalette.cocoaInk,
+      );
+      final blade = Path()
+        ..moveTo(0, -3)
+        ..lineTo(-26, -3)
+        ..lineTo(-22, 7)
+        ..lineTo(0, 6)
+        ..close();
+      canvas.drawPath(blade, Paint()..color = const Color(0xFFEFF4F7));
+      canvas.drawPath(
+        blade,
+        CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.45),
+      );
+      canvas.restore();
+
+      _paintSteam(canvas, potCenter.translate(0, -24), 3, 1.0);
+      _paintPalayok(canvas, potCenter, showBroth: tossedCount > 0);
     }
 
-    // Animated slicing knife chopping over board
-    final chopSpeed = sinceChopBurst >= 0 && sinceChopBurst < 0.7 ? 18.0 : 5.0;
-    final chopAngle = math.sin(timeSeconds * chopSpeed) * 0.28 - 0.12;
-    canvas.save();
-    canvas.translate(boardCenter.dx + 22, boardCenter.dy - 12);
-    canvas.rotate(chopAngle);
-    // Handle
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(0, -4, 18, 7),
-        const Radius.circular(3),
-      ),
-      Paint()..color = CozyPalette.cocoaInk,
-    );
-    // Blade
-    final blade = Path()
-      ..moveTo(0, -3)
-      ..lineTo(-26, -3)
-      ..lineTo(-22, 7)
-      ..lineTo(0, 6)
-      ..close();
-    canvas.drawPath(blade, Paint()..color = const Color(0xFFEFF4F7));
-    canvas.drawPath(
-      blade,
-      CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.45),
-    );
-    canvas.restore();
-
-    // Clay palayok pot on right
-    final potCenter = Offset(w * 0.78, counterY + 8);
-    _paintSteam(canvas, potCenter.translate(0, -24), 3, 1.0);
-    _paintPalayok(canvas, potCenter, showBroth: tossedCount > 0);
-
-    // Flying parabolic ingredient slices + splash ripples on landing
+    // Rotating parabolic flying ingredient emojis + dish-matched splash ripples
     for (final slice in flyingSlices) {
       final t = ((timeSeconds - slice.startPhase) / 0.65).clamp(0.0, 1.0);
       if (t < 1.0) {
-        final x = boardCenter.dx + (potCenter.dx - boardCenter.dx) * t;
+        final x = sourceCenter.dx + (potCenter.dx - sourceCenter.dx) * t;
         final baseY =
-            boardCenter.dy - 8 + (potCenter.dy - 12 - (boardCenter.dy - 8)) * t;
+            sourceCenter.dy - 8 + (potCenter.dy - 12 - (sourceCenter.dy - 8)) * t;
         final arcY = baseY - math.sin(t * math.pi) * 58;
-        canvas.drawCircle(
-          Offset(x, arcY),
-          8.5,
-          Paint()..color = slice.color.withValues(alpha: 0.95),
-        );
-        canvas.drawCircle(
-          Offset(x, arcY),
-          8.5,
-          CozyPalette.outlinePaint(strokeWidth: 1.0, alpha: 0.35),
-        );
+        final tp = TextPainter(
+          text: TextSpan(
+            text: slice.emoji,
+            style: const TextStyle(fontSize: 18),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        canvas.save();
+        canvas.translate(x, arcY);
+        canvas.rotate(t * math.pi * 2.2);
+        tp.paint(canvas, Offset(-tp.width * 0.5, -tp.height * 0.5));
+        canvas.restore();
       } else {
         final rippleT = ((timeSeconds - slice.startPhase - 0.65) / 0.55)
             .clamp(0.0, 1.0);
-        final r = 8.0 + rippleT * 24.0;
+        final r = 8.0 + rippleT * 26.0;
         canvas.drawOval(
           Rect.fromCenter(
             center: potCenter.translate(0, -14),
@@ -1483,9 +2010,9 @@ class _KitchenStagePainter extends CustomPainter {
             height: r * 0.65,
           ),
           Paint()
-            ..color = CozyPalette.skyBlue.withValues(alpha: 0.7 * (1 - rippleT))
+            ..color = dishAccent.withValues(alpha: 0.85 * (1 - rippleT))
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.0,
+            ..strokeWidth = 2.4,
         );
       }
     }
@@ -1522,8 +2049,16 @@ class _KitchenStagePainter extends CustomPainter {
     // Rising steam curls
     _paintSteam(canvas, potCenter.translate(0, -28), 4, 1.25);
 
-    // Palayok clay pot with simmering broth & floating veggie dots
+    // Palayok hit-stop squash on stir tap!
+    final squashAmt = (sinceStirBurst >= 0 && sinceStirBurst < 0.24)
+        ? math.sin((sinceStirBurst / 0.24) * math.pi)
+        : 0.0;
+    canvas.save();
+    canvas.translate(potCenter.dx, potCenter.dy + 12);
+    canvas.scale(1.0 + squashAmt * 0.07, 1.0 - squashAmt * 0.06);
+    canvas.translate(-potCenter.dx, -(potCenter.dy + 12));
     _paintPalayok(canvas, potCenter, showBroth: true, bubbling: true);
+    canvas.restore();
 
     // Wooden sandok ladle stirring in smooth circular orbits
     final orbitX = math.cos(stirAngle) * 18.0;
@@ -1562,19 +2097,21 @@ class _KitchenStagePainter extends CustomPainter {
 
   void _paintServeProps(Canvas canvas, double w, double h, double counterY) {
     final plateCenter = Offset(w * 0.64, counterY + 6);
+    final reveal = serveReveal.clamp(0.0, 1.0);
+    final easedReveal = Curves.easeOutCubic.transform(reveal);
 
     // Golden aura behind dish
     canvas.drawCircle(
       plateCenter.translate(0, -14),
-      44,
+      44 + (1 - easedReveal) * 14,
       Paint()
         ..shader = RadialGradient(
           colors: [
-            CozyPalette.goldStar.withValues(alpha: 0.35),
+            CozyPalette.goldStar.withValues(alpha: 0.35 + (1 - easedReveal) * 0.25),
             CozyPalette.goldStar.withValues(alpha: 0.0),
           ],
         ).createShader(
-          Rect.fromCircle(center: plateCenter.translate(0, -14), radius: 44),
+          Rect.fromCircle(center: plateCenter.translate(0, -14), radius: 58),
         ),
     );
 
@@ -1593,7 +2130,7 @@ class _KitchenStagePainter extends CustomPainter {
         width: 68,
         height: 18,
       ),
-      Paint()..color = dishAccent.withValues(alpha: 0.9),
+      Paint()..color = dishAccent.withValues(alpha: 0.92),
     );
     // Herb garnishes
     for (var i = 0; i < 4; i++) {
@@ -1604,7 +2141,51 @@ class _KitchenStagePainter extends CustomPainter {
       );
     }
 
-    _paintSteam(canvas, plateCenter.translate(0, -18), 3, 0.9);
+    _paintSteam(canvas, plateCenter.translate(0, -18), 3, 0.9 + (1 - easedReveal) * 0.5);
+
+    // Golden lid-lift reveal animation for the first ~0.95s on Serve!
+    if (reveal < 1.0) {
+      final lidAlpha = (1.0 - easedReveal).clamp(0.0, 1.0);
+      final lidY = plateCenter.dy - 14 - easedReveal * 52.0;
+      canvas.save();
+      canvas.translate(plateCenter.dx, lidY);
+      canvas.rotate(-easedReveal * 0.22);
+      canvas.drawArc(
+        Rect.fromCenter(center: const Offset(0, 2), width: 78, height: 42),
+        math.pi,
+        math.pi,
+        true,
+        Paint()..color = CozyPalette.goldStar.withValues(alpha: 0.9 * lidAlpha),
+      );
+      canvas.drawArc(
+        Rect.fromCenter(center: const Offset(0, 2), width: 78, height: 42),
+        math.pi,
+        math.pi,
+        true,
+        CozyPalette.outlinePaint(strokeWidth: 1.3, alpha: 0.45 * lidAlpha),
+      );
+      canvas.drawCircle(
+        const Offset(0, -21),
+        5.5,
+        Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.95 * lidAlpha),
+      );
+      canvas.restore();
+    }
+
+    // Floating aroma hearts when Masterpiece!
+    if (dishQuality == MealQuality.masterpiece) {
+      for (var i = 0; i < 3; i++) {
+        final phase = (timeSeconds * 0.75 + i * 0.34) % 1.0;
+        final hx = plateCenter.dx - 22 + i * 22 + math.sin(timeSeconds * 3 + i) * 4;
+        final hy = plateCenter.dy - 24 - phase * 42;
+        _paintHeart(
+          canvas,
+          Offset(hx, hy),
+          6.0 + (1 - phase) * 2.0,
+          CozyPalette.roseHeart.withValues(alpha: (1 - phase) * 0.9),
+        );
+      }
+    }
 
     // Twinkling golden sparkles around the plated dish
     for (var i = 0; i < 5; i++) {
@@ -1621,6 +2202,29 @@ class _KitchenStagePainter extends CustomPainter {
         CozyPalette.goldStar.withValues(alpha: 0.9),
       );
     }
+  }
+
+  void _paintHeart(Canvas canvas, Offset c, double s, Color color) {
+    final path = Path()
+      ..moveTo(c.dx, c.dy + s * 0.45)
+      ..cubicTo(
+        c.dx - s * 1.1,
+        c.dy - s * 0.2,
+        c.dx - s * 0.65,
+        c.dy - s * 1.05,
+        c.dx,
+        c.dy - s * 0.35,
+      )
+      ..cubicTo(
+        c.dx + s * 0.65,
+        c.dy - s * 1.05,
+        c.dx + s * 1.1,
+        c.dy - s * 0.2,
+        c.dx,
+        c.dy + s * 0.45,
+      )
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
   }
 
   void _paintPalayok(
@@ -1727,7 +2331,12 @@ class _KitchenStagePainter extends CustomPainter {
     canvas.drawPath(p, Paint()..color = color);
   }
 
-  void _paintElevatedBubble(Canvas canvas, Offset center, String text) {
+  void _paintElevatedBubble(
+    Canvas canvas,
+    double w,
+    Offset center,
+    String text,
+  ) {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
@@ -1744,7 +2353,8 @@ class _KitchenStagePainter extends CustomPainter {
 
     final bw = tp.width + 16;
     final bh = tp.height + 10;
-    final left = (center.dx - bw / 2).clamp(8.0, 260.0);
+    final maxLeft = math.max(8.0, w - bw - 8.0);
+    final left = (center.dx - bw / 2).clamp(8.0, maxLeft);
     final top = (center.dy - bh / 2).clamp(4.0, 40.0);
     final rect = RRect.fromRectAndRadius(
       Rect.fromLTWH(left, top, bw, bh),
@@ -1763,7 +2373,6 @@ class _KitchenStagePainter extends CustomPainter {
       rect,
       CozyPalette.outlinePaint(strokeWidth: 1.1, alpha: 0.48),
     );
-    // Tiny tail pointing toward Mom's bun
     final tailX = center.dx.clamp(left + 10, left + bw - 10);
     final tail = Path()
       ..moveTo(tailX - 4, top + bh - 0.5)
@@ -1786,8 +2395,15 @@ class _KitchenStagePainter extends CustomPainter {
   bool shouldRepaint(covariant _KitchenStagePainter oldDelegate) =>
       oldDelegate.timeSeconds != timeSeconds ||
       oldDelegate.stage != stage ||
+      oldDelegate.recipeId != recipeId ||
+      oldDelegate.requiredApplianceId != requiredApplianceId ||
+      oldDelegate.useStirringPrep != useStirringPrep ||
+      oldDelegate.dishAccent != dishAccent ||
+      oldDelegate.momOutfitColorHex != momOutfitColorHex ||
       oldDelegate.stirAngle != stirAngle ||
       oldDelegate.tossedCount != tossedCount ||
       oldDelegate.flyingSlices.length != flyingSlices.length ||
-      oldDelegate.stirCount != stirCount;
+      oldDelegate.stirCount != stirCount ||
+      oldDelegate.dishQuality != dishQuality ||
+      oldDelegate.serveReveal != serveReveal;
 }

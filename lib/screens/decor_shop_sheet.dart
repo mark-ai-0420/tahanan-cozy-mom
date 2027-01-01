@@ -15,6 +15,7 @@ class DecorShopSheet extends StatefulWidget {
     required this.controller,
     required this.audio,
     this.initialTab = 0,
+    this.isDocked = false,
     this.onEnterBuildMode,
     this.onPreviewStarted,
     this.onVisitApplianceStore,
@@ -24,6 +25,7 @@ class DecorShopSheet extends StatefulWidget {
   final GameController controller;
   final CozyAudioService audio;
   final int initialTab;
+  final bool isDocked;
   final VoidCallback? onEnterBuildMode;
   final VoidCallback? onPreviewStarted;
   final VoidCallback? onVisitApplianceStore;
@@ -39,6 +41,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
   bool _onlyThisRoom = false;
   bool _unplacedOnly = false;
   DecorTheme? _selectedTheme;
+  FurnitureCategory? _selectedCategory;
   SurfaceKind? _surfaceFilter;
 
   @override
@@ -68,7 +71,8 @@ class _DecorShopSheetState extends State<DecorShopSheet>
     widget.audio.playTap();
     final controller = widget.controller;
     final unlocked = controller.unlockedRooms;
-    if (!unlocked.contains(item.room) && !item.fitsInRoom(controller.state.activeRoom)) {
+    if (!unlocked.contains(item.room) &&
+        !item.fitsInRoom(controller.state.activeRoom)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -121,12 +125,28 @@ class _DecorShopSheetState extends State<DecorShopSheet>
       isAppliance: isAppliance,
     );
     if (placed != null) {
-      widget.audio.playSuccess();
+      widget.audio.playWoodThud();
       _closeSheetIfPushed();
       widget.onPlaceAndArrange?.call(placed.instanceId, placed.room);
     } else {
       widget.audio.playTap();
     }
+  }
+
+  Widget _levelBadge(int requiredLevel, int momLevel) {
+    final locked = momLevel < requiredLevel;
+    return CozyPillBadge(
+      label: 'Lv.$requiredLevel',
+      icon: locked ? Icons.lock_rounded : null,
+      backgroundColor: locked
+          ? CozyPalette.errorSoft.withValues(alpha: 0.22)
+          : CozyPalette.skyBlue.withValues(alpha: 0.35),
+      borderColor: locked
+          ? CozyPalette.errorSoft.withValues(alpha: 0.65)
+          : CozyPalette.dustyBlue.withValues(alpha: 0.55),
+      fontSize: 10,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    );
   }
 
   @override
@@ -138,76 +158,107 @@ class _DecorShopSheetState extends State<DecorShopSheet>
 
         return Material(
           color: CozyPalette.cream,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: widget.isDocked
+              ? BorderRadius.zero
+              : const BorderRadius.vertical(top: Radius.circular(26)),
           clipBehavior: Clip.antiAlias,
           child: SafeArea(
             top: false,
+            bottom: !widget.isDocked,
             child: Column(
               children: [
-                // Handle bar
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 4),
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: CozyPalette.softBorder,
-                      borderRadius: BorderRadius.circular(999),
+                if (!widget.isDocked)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 4),
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: CozyPalette.softBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
-                ),
 
                 // Header
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 12, 6),
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    widget.isDocked ? 8 : 4,
+                    12,
+                    6,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Decor & Upgrades',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: CozyPalette.cocoaInk,
+                      if (!widget.isDocked) ...[
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Decor & Upgrades',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: CozyPalette.cocoaInk,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          CozyPillBadge(
-                            label: formatPeso(state.finance.cash),
-                            backgroundColor:
-                                CozyPalette.peach.withValues(alpha: 0.4),
-                            borderColor:
-                                CozyPalette.honeyWood.withValues(alpha: 0.45),
-                            fontSize: 11.5,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
+                            const SizedBox(width: 8),
+                            CozyPillBadge(
+                              label: formatPeso(state.finance.cash),
+                              backgroundColor:
+                                  CozyPalette.peach.withValues(alpha: 0.4),
+                              borderColor:
+                                  CozyPalette.honeyWood.withValues(alpha: 0.45),
+                              fontSize: 11.5,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                      ],
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         alignment: WrapAlignment.spaceBetween,
                         children: [
-                          CozyPillBadge(
-                            label: 'Warmth ${widget.controller.homeWarmthScore}',
-                            icon: Icons.favorite_rounded,
-                            backgroundColor: CozyPalette.cream,
-                            fontSize: 10.5,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (widget.isDocked)
+                                CozyPillBadge(
+                                  label: formatPeso(state.finance.cash),
+                                  backgroundColor:
+                                      CozyPalette.peach.withValues(alpha: 0.4),
+                                  borderColor: CozyPalette.honeyWood
+                                      .withValues(alpha: 0.45),
+                                  fontSize: 10.5,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 4,
+                                  ),
+                                ),
+                              CozyPillBadge(
+                                label:
+                                    'Warmth ${widget.controller.homeWarmthScore}',
+                                icon: Icons.favorite_rounded,
+                                backgroundColor: CozyPalette.cream,
+                                fontSize: 10.5,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                              ),
+                            ],
                           ),
                           Wrap(
                             spacing: 6,
@@ -240,28 +291,30 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                   ),
                 ),
 
-                // Tabs
-                TabBar(
-                  controller: _tabController,
-                  isScrollable: true,
-                  tabAlignment: TabAlignment.start,
-                  labelColor: CozyPalette.terracotta,
-                  unselectedLabelColor:
-                      CozyPalette.cocoaInk.withValues(alpha: 0.62),
-                  indicatorColor: CozyPalette.terracotta,
-                  indicatorWeight: 2.8,
-                  labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-                  labelStyle: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
+                // Tabs (compact labels so all 5 fit cleanly on 360px with right-edge scroll fade)
+                _RightEdgeFade(
+                  child: TabBar(
+                    controller: _tabController,
+                    isScrollable: true,
+                    tabAlignment: TabAlignment.start,
+                    labelColor: CozyPalette.terracotta,
+                    unselectedLabelColor:
+                        CozyPalette.cocoaInk.withValues(alpha: 0.62),
+                    indicatorColor: CozyPalette.terracotta,
+                    indicatorWeight: 2.8,
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 10),
+                    labelStyle: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    tabs: const [
+                      Tab(text: 'Furniture'),
+                      Tab(text: 'Appliances'),
+                      Tab(text: 'Walls'),
+                      Tab(text: 'House Tier'),
+                      Tab(text: 'Inventory'),
+                    ],
                   ),
-                  tabs: const [
-                    Tab(text: 'Furniture'),
-                    Tab(text: 'Appliances'),
-                    Tab(text: 'Walls & Floors'),
-                    Tab(text: 'House Tier'),
-                    Tab(text: 'Inventory'),
-                  ],
                 ),
 
                 Expanded(
@@ -286,11 +339,21 @@ class _DecorShopSheetState extends State<DecorShopSheet>
 
   Widget _buildFurnitureTab(GameState state) {
     final activeRoom = state.activeRoom;
+    final momLevel = state.momStats.level;
+    final categories = FurnitureCategory.values
+        .where((c) => c != FurnitureCategory.appliance)
+        .toList();
+
     final items = FurnitureCatalog.all.where((item) {
-      if (_onlyThisRoom && item.room != activeRoom && !item.fitsInRoom(activeRoom)) {
+      if (_onlyThisRoom &&
+          item.room != activeRoom &&
+          !item.fitsInRoom(activeRoom)) {
         return false;
       }
       if (_selectedTheme != null && item.theme != _selectedTheme) {
+        return false;
+      }
+      if (_selectedCategory != null && item.category != _selectedCategory) {
         return false;
       }
       return true;
@@ -298,261 +361,385 @@ class _DecorShopSheetState extends State<DecorShopSheet>
 
     return Column(
       children: [
-        SizedBox(
-          height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            children: [
-              FilterChip(
-                label: Text(
-                  activeRoom.shortLabel,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: _onlyThisRoom
-                        ? CozyPalette.cardSurface
-                        : CozyPalette.cocoaInk,
-                  ),
-                ),
-                selected: _onlyThisRoom,
-                selectedColor: CozyPalette.sage,
-                backgroundColor: CozyPalette.cardSurface,
-                showCheckmark: false,
-                visualDensity: VisualDensity.compact,
-                onSelected: (val) {
-                  widget.audio.playTap();
-                  setState(() => _onlyThisRoom = val);
-                },
-              ),
-              const SizedBox(width: 6),
-              for (final theme in DecorTheme.values) ...[
-                ChoiceChip(
+        _RightEdgeFade(
+          child: SizedBox(
+            height: 42,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 5, 16, 4),
+              children: [
+                FilterChip(
                   label: Text(
-                    theme.label.split(' ').last,
+                    activeRoom.shortLabel,
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: _selectedTheme == theme
+                      color: _onlyThisRoom
                           ? CozyPalette.cardSurface
                           : CozyPalette.cocoaInk,
                     ),
                   ),
-                  selected: _selectedTheme == theme,
-                  selectedColor: CozyPalette.terracotta,
+                  selected: _onlyThisRoom,
+                  selectedColor: CozyPalette.sage,
                   backgroundColor: CozyPalette.cardSurface,
                   showCheckmark: false,
                   visualDensity: VisualDensity.compact,
                   onSelected: (val) {
                     widget.audio.playTap();
-                    setState(() => _selectedTheme = val ? theme : null);
+                    setState(() => _onlyThisRoom = val);
                   },
                 ),
                 const SizedBox(width: 6),
+                for (final theme in DecorTheme.values) ...[
+                  ChoiceChip(
+                    label: Text(
+                      theme.label.split(' ').last,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: _selectedTheme == theme
+                            ? CozyPalette.cardSurface
+                            : CozyPalette.cocoaInk,
+                      ),
+                    ),
+                    selected: _selectedTheme == theme,
+                    selectedColor: CozyPalette.terracotta,
+                    backgroundColor: CozyPalette.cardSurface,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (val) {
+                      widget.audio.playTap();
+                      setState(() => _selectedTheme = val ? theme : null);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
               ],
-            ],
+            ),
+          ),
+        ),
+        _RightEdgeFade(
+          child: SizedBox(
+            height: 40,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 2, 16, 5),
+              children: [
+                ChoiceChip(
+                  label: Text(
+                    'All Types',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _selectedCategory == null
+                          ? CozyPalette.cardSurface
+                          : CozyPalette.cocoaInk,
+                    ),
+                  ),
+                  selected: _selectedCategory == null,
+                  selectedColor: CozyPalette.honeyWood,
+                  backgroundColor: CozyPalette.cardSurface,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) {
+                    widget.audio.playTap();
+                    setState(() => _selectedCategory = null);
+                  },
+                ),
+                const SizedBox(width: 6),
+                for (final category in categories) ...[
+                  ChoiceChip(
+                    avatar: Icon(
+                      iconForFurnitureCategory(category),
+                      size: 13,
+                      color: _selectedCategory == category
+                          ? CozyPalette.cardSurface
+                          : CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                    ),
+                    label: Text(
+                      category.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _selectedCategory == category
+                            ? CozyPalette.cardSurface
+                            : CozyPalette.cocoaInk,
+                      ),
+                    ),
+                    selected: _selectedCategory == category,
+                    selectedColor: CozyPalette.honeyWood,
+                    backgroundColor: CozyPalette.cardSurface,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (val) {
+                      widget.audio.playTap();
+                      setState(() => _selectedCategory = val ? category : null);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
           ),
         ),
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
-            itemCount: items.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (context, index) {
-              final item = items[index];
-              final owned = state.ownedFurnitureIds.contains(item.id);
-              final roomUnlocked =
-                  widget.controller.unlockedRooms.contains(item.room) ||
-                      item.fitsInRoom(activeRoom);
-              final canAfford = state.finance.cash >= item.price;
-              final primary = CozyPalette.colorFromHex(item.primaryColorHex);
-              final accent = CozyPalette.colorFromHex(item.accentColorHex);
+          child: items.isEmpty
+              ? Center(
+                  child: Text(
+                    'No decor matches these filters yet.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: CozyPalette.cocoaInk.withValues(alpha: 0.65),
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+                  itemCount: items.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    final owned = state.ownedFurnitureIds.contains(item.id);
+                    final placedCount =
+                        widget.controller.placedCountForItem(item.id);
+                    final levelUnlocked = momLevel >= item.unlockLevel;
+                    final roomUnlocked =
+                        widget.controller.unlockedRooms.contains(item.room) ||
+                            item.fitsInRoom(activeRoom);
+                    final canAfford = state.finance.cash >= item.price;
+                    final primary =
+                        CozyPalette.colorFromHex(item.primaryColorHex);
+                    final accent =
+                        CozyPalette.colorFromHex(item.accentColorHex);
 
-              return CozyCard(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: accent.withValues(alpha: 0.65),
-                            ),
-                          ),
-                          child: ItemArtwork(
-                            itemId: item.id,
-                            size: 52,
-                            fallbackIcon:
-                                iconForFurnitureCategory(item.category),
-                            fallbackColor:
-                                CozyPalette.cocoaInk.withValues(alpha: 0.8),
-                            backgroundColor: primary.withValues(alpha: 0.82),
-                            borderRadius: 13,
-                            padding: 4,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    final buyLabel = !levelUnlocked
+                        ? 'Lv.${item.unlockLevel}'
+                        : (owned
+                            ? (placedCount > 0
+                                ? 'Buy Extra (×$placedCount)'
+                                : 'Buy Extra')
+                            : 'Buy ${formatPeso(item.price)}');
+
+                    return CozyCard(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
                             children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      item.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: CozyPalette.cocoaInk,
-                                      ),
-                                    ),
+                              Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: accent.withValues(alpha: 0.65),
                                   ),
-                                  if (owned)
-                                    CozyPillBadge(
-                                      label: 'Owned',
-                                      backgroundColor:
-                                          CozyPalette.mint.withValues(alpha: 0.5),
-                                      borderColor: CozyPalette.sage,
-                                      fontSize: 10,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                item.subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: CozyPalette.cocoaInk
-                                      .withValues(alpha: 0.7),
+                                ),
+                                child: ItemArtwork(
+                                  itemId: item.id,
+                                  size: 52,
+                                  fallbackIcon:
+                                      iconForFurnitureCategory(item.category),
+                                  fallbackColor: CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.8),
+                                  backgroundColor:
+                                      primary.withValues(alpha: 0.82),
+                                  borderRadius: 13,
+                                  padding: 4,
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 5,
-                                runSpacing: 3,
-                                children: [
-                                  CozyPillBadge(
-                                    label: item.room.shortLabel,
-                                    fontSize: 10,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            item.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: CozyPalette.cocoaInk,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        if (owned)
+                                          CozyPillBadge(
+                                            label: 'Owned',
+                                            backgroundColor: CozyPalette.mint
+                                                .withValues(alpha: 0.5),
+                                            borderColor: CozyPalette.sage,
+                                            fontSize: 10,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                          )
+                                        else
+                                          _levelBadge(
+                                            item.unlockLevel,
+                                            momLevel,
+                                          ),
+                                      ],
                                     ),
-                                  ),
-                                  CozyPillBadge(
-                                    label: '+${item.warmthPoints} Warmth',
-                                    icon: item.emitsWarmLight
-                                        ? Icons.wb_incandescent_rounded
-                                        : Icons.favorite_rounded,
-                                    backgroundColor: item.emitsWarmLight
-                                        ? CozyPalette.warmAmber
-                                            .withValues(alpha: 0.28)
-                                        : CozyPalette.peach
-                                            .withValues(alpha: 0.3),
-                                    fontSize: 10,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                  ),
-                                  if (!roomUnlocked)
-                                    CozyPillBadge(
-                                      label: item.room.requiredTier.label,
-                                      icon: Icons.lock_rounded,
-                                      backgroundColor: CozyPalette.errorSoft
-                                          .withValues(alpha: 0.22),
-                                      fontSize: 10,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      item.subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: CozyPalette.cocoaInk
+                                            .withValues(alpha: 0.7),
                                       ),
                                     ),
-                                ],
+                                    const SizedBox(height: 4),
+                                    Wrap(
+                                      spacing: 5,
+                                      runSpacing: 3,
+                                      children: [
+                                        CozyPillBadge(
+                                          label: item.room.shortLabel,
+                                          fontSize: 10,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                        ),
+                                        CozyPillBadge(
+                                          label: '+${item.warmthPoints} Warmth',
+                                          icon: item.emitsWarmLight
+                                              ? Icons.wb_incandescent_rounded
+                                              : Icons.favorite_rounded,
+                                          backgroundColor: item.emitsWarmLight
+                                              ? CozyPalette.warmAmber
+                                                  .withValues(alpha: 0.28)
+                                              : CozyPalette.peach
+                                                  .withValues(alpha: 0.3),
+                                          fontSize: 10,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                        ),
+                                        if (owned)
+                                          CozyPillBadge(
+                                            label: formatPeso(item.price),
+                                            backgroundColor: CozyPalette.peach
+                                                .withValues(alpha: 0.25),
+                                            fontSize: 10,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                          ),
+                                        if (owned && item.unlockLevel > 1)
+                                          _levelBadge(
+                                            item.unlockLevel,
+                                            momLevel,
+                                          ),
+                                        if (!roomUnlocked)
+                                          CozyPillBadge(
+                                            label:
+                                                item.room.requiredTier.label,
+                                            icon: Icons.lock_rounded,
+                                            backgroundColor: CozyPalette
+                                                .errorSoft
+                                                .withValues(alpha: 0.22),
+                                            fontSize: 10,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        if (owned)
-                          CozyPrimaryButton(
-                            label: 'Place / Arrange',
-                            icon: Icons.open_with_rounded,
-                            compact: true,
-                            backgroundColor: CozyPalette.sage,
-                            onPressed: () => _placeOrArrangeOwned(
-                              item.id,
-                              isAppliance: false,
-                            ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              if (owned)
+                                CozyPrimaryButton(
+                                  label: 'Place / Arrange',
+                                  icon: Icons.open_with_rounded,
+                                  compact: true,
+                                  backgroundColor: CozyPalette.sage,
+                                  onPressed: () => _placeOrArrangeOwned(
+                                    item.id,
+                                    isAppliance: false,
+                                  ),
+                                ),
+                              OutlinedButton.icon(
+                                onPressed: () => _previewFurniture(item),
+                                icon: const Icon(
+                                  Icons.visibility_rounded,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Preview',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: CozyPalette.cocoaInk,
+                                  side: const BorderSide(
+                                    color: CozyPalette.softBorder,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  minimumSize: const Size(0, 40),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              ),
+                              CozyPrimaryButton(
+                                label: buyLabel,
+                                icon: levelUnlocked ? null : Icons.lock_rounded,
+                                compact: true,
+                                onPressed: (levelUnlocked && canAfford)
+                                    ? () {
+                                        final ok = widget.controller
+                                            .buyFurniture(item.id);
+                                        if (ok) {
+                                          widget.audio.playCoin();
+                                          widget.audio.playWoodThud();
+                                        }
+                                      }
+                                    : null,
+                              ),
+                            ],
                           ),
-                        OutlinedButton.icon(
-                          onPressed: () => _previewFurniture(item),
-                          icon: const Icon(Icons.visibility_rounded, size: 15),
-                          label: const Text(
-                            'Preview',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: CozyPalette.cocoaInk,
-                            side: const BorderSide(color: CozyPalette.softBorder),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            minimumSize: const Size(0, 34),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
-                        CozyPrimaryButton(
-                          label: 'Buy ${formatPeso(item.price)}',
-                          compact: true,
-                          onPressed: canAfford
-                              ? () {
-                                  final ok =
-                                      widget.controller.buyFurniture(item.id);
-                                  if (ok) {
-                                    widget.audio.playCoin();
-                                  }
-                                }
-                              : null,
-                        ),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
         ),
       ],
     );
   }
 
   Widget _buildAppliancesTab(GameState state) {
+    final momLevel = state.momStats.level;
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
       itemCount: AppliancesCatalog.all.length,
@@ -560,7 +747,12 @@ class _DecorShopSheetState extends State<DecorShopSheet>
       itemBuilder: (context, index) {
         final app = AppliancesCatalog.all[index];
         final owned = state.ownedApplianceIds.contains(app.id);
-        final canAfford = state.finance.cash >= app.price;
+        final levelUnlocked = momLevel >= app.unlockLevel;
+        final tradeIn =
+            AppliancesCatalog.tradeInCredit(app.id, state.ownedApplianceIds);
+        final effPrice =
+            AppliancesCatalog.effectivePrice(app.id, state.ownedApplianceIds);
+        final canAfford = state.finance.cash >= effPrice;
         final accent = CozyPalette.colorFromHex(app.accentColorHex);
         final primary = CozyPalette.colorFromHex(app.primaryColorHex);
 
@@ -629,16 +821,8 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                                 ),
                               ),
                             ),
-                            CozyPillBadge(
-                              label: 'Lv.${app.unlockLevel}',
-                              backgroundColor: CozyPalette.skyBlue
-                                  .withValues(alpha: 0.35),
-                              fontSize: 10,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                            ),
+                            const SizedBox(width: 4),
+                            _levelBadge(app.unlockLevel, momLevel),
                           ],
                         ),
                         const SizedBox(height: 2),
@@ -660,6 +844,18 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                                 backgroundColor:
                                     CozyPalette.mint.withValues(alpha: 0.45),
                                 borderColor: CozyPalette.sage,
+                                fontSize: 10,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                              ),
+                            if (!owned && tradeIn > 0)
+                              CozyPillBadge(
+                                label: '50% Trade-In (-${formatPeso(tradeIn)})',
+                                icon: Icons.swap_horiz_rounded,
+                                backgroundColor: CozyPalette.butterYellow,
+                                borderColor: CozyPalette.warmAmber,
                                 fontSize: 10,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -708,9 +904,12 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                     ),
                   ] else
                     CozyPrimaryButton(
-                      label: 'Buy ${formatPeso(app.price)}',
+                      label: levelUnlocked
+                          ? 'Buy ${formatPeso(effPrice)}'
+                          : 'Unlocks Lv.${app.unlockLevel}',
+                      icon: levelUnlocked ? null : Icons.lock_rounded,
                       compact: true,
-                      onPressed: canAfford
+                      onPressed: (levelUnlocked && canAfford)
                           ? () {
                               final ok =
                                   widget.controller.buyAppliance(app.id);
@@ -731,6 +930,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
 
   Widget _buildSurfacesTab(GameState state) {
     final activeRoom = state.activeRoom;
+    final momLevel = state.momStats.level;
     final currentWall = state.roomWallpapers[activeRoom];
     final currentFloor = state.roomFloorings[activeRoom];
     final surfaces = FurnitureCatalog.allSurfaces.where((s) {
@@ -742,40 +942,42 @@ class _DecorShopSheetState extends State<DecorShopSheet>
       children: [
         Align(
           alignment: Alignment.centerLeft,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: Row(
-              children: [
-                for (final entry in [
-                  (null, 'All'),
-                  (SurfaceKind.wallpaper, 'Wallpapers'),
-                  (SurfaceKind.flooring, 'Floorings'),
-                ]) ...[
-                  ChoiceChip(
-                    label: Text(
-                      entry.$2,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: _surfaceFilter == entry.$1
-                            ? CozyPalette.cardSurface
-                            : CozyPalette.cocoaInk,
+          child: _RightEdgeFade(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
+              child: Row(
+                children: [
+                  for (final entry in [
+                    (null, 'All'),
+                    (SurfaceKind.wallpaper, 'Wallpapers'),
+                    (SurfaceKind.flooring, 'Floorings'),
+                  ]) ...[
+                    ChoiceChip(
+                      label: Text(
+                        entry.$2,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: _surfaceFilter == entry.$1
+                              ? CozyPalette.cardSurface
+                              : CozyPalette.cocoaInk,
+                        ),
                       ),
+                      selected: _surfaceFilter == entry.$1,
+                      selectedColor: CozyPalette.sage,
+                      backgroundColor: CozyPalette.cardSurface,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        widget.audio.playTap();
+                        setState(() => _surfaceFilter = entry.$1);
+                      },
                     ),
-                    selected: _surfaceFilter == entry.$1,
-                    selectedColor: CozyPalette.sage,
-                    backgroundColor: CozyPalette.cardSurface,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) {
-                      widget.audio.playTap();
-                      setState(() => _surfaceFilter = entry.$1);
-                    },
-                  ),
-                  const SizedBox(width: 6),
+                    const SizedBox(width: 6),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -789,6 +991,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
               final owned = state.ownedSurfaceIds.contains(style.id);
               final applied =
                   currentWall == style.id || currentFloor == style.id;
+              final levelUnlocked = momLevel >= style.unlockLevel;
               final canAfford = state.finance.cash >= style.price;
               final c1 = CozyPalette.colorFromHex(style.primaryColorHex);
               final c2 = CozyPalette.colorFromHex(style.secondaryColorHex);
@@ -809,22 +1012,18 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: CozyPalette.softBorder,
-                              width: 1.4,
-                            ),
-                            gradient: LinearGradient(
-                              colors: [c1, c2, c1],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
+                              color: applied
+                                  ? CozyPalette.sage
+                                  : CozyPalette.softBorder,
+                              width: applied ? 1.8 : 1.4,
                             ),
                           ),
-                          child: Center(
-                            child: Icon(
-                              style.kind == SurfaceKind.wallpaper
-                                  ? Icons.wallpaper_rounded
-                                  : Icons.texture_rounded,
-                              size: 20,
-                              color: CozyPalette.cocoaInk.withValues(alpha: 0.55),
+                          clipBehavior: Clip.antiAlias,
+                          child: CustomPaint(
+                            painter: _SurfaceSwatchPainter(
+                              patternKey: style.patternKey,
+                              primary: c1,
+                              secondary: c2,
                             ),
                           ),
                         ),
@@ -833,15 +1032,23 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                style.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: CozyPalette.cocoaInk,
-                                ),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      style.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: CozyPalette.cocoaInk,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  _levelBadge(style.unlockLevel, momLevel),
+                                ],
                               ),
                               const SizedBox(height: 3),
                               Wrap(
@@ -890,7 +1097,8 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         OutlinedButton.icon(
-                          onPressed: () => _previewSurface(style),
+                          onPressed:
+                              applied ? null : () => _previewSurface(style),
                           icon: const Icon(Icons.visibility_rounded, size: 15),
                           label: const Text(
                             'Preview',
@@ -904,9 +1112,9 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                             side: const BorderSide(color: CozyPalette.softBorder),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
-                              vertical: 6,
+                              vertical: 8,
                             ),
-                            minimumSize: const Size(0, 34),
+                            minimumSize: const Size(0, 40),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12),
@@ -929,12 +1137,15 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                           )
                         else
                           CozyPrimaryButton(
-                            label: 'Buy ${formatPeso(style.price)}',
+                            label: levelUnlocked
+                                ? 'Buy ${formatPeso(style.price)}'
+                                : 'Lv.${style.unlockLevel}',
+                            icon: levelUnlocked ? null : Icons.lock_rounded,
                             compact: true,
-                            onPressed: canAfford
+                            onPressed: (levelUnlocked && canAfford)
                                 ? () {
-                                    final ok =
-                                        widget.controller.buySurface(style.id);
+                                    final ok = widget.controller
+                                        .buySurface(style.id);
                                     if (ok) {
                                       widget.audio.playCoin();
                                     }
@@ -956,6 +1167,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
   Widget _buildHouseTierTab(GameState state) {
     final currentTier = state.houseTier;
     final nextTier = currentTier.nextTier;
+    final momLevel = state.momStats.level;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
@@ -967,7 +1179,11 @@ class _DecorShopSheetState extends State<DecorShopSheet>
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              const Icon(Icons.home_rounded, color: CozyPalette.terracotta, size: 28),
+              const Icon(
+                Icons.home_rounded,
+                color: CozyPalette.terracotta,
+                size: 28,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -999,6 +1215,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
           () {
             final unlocked = currentTier.index >= tier.index;
             final isNext = nextTier == tier;
+            final levelUnlocked = momLevel >= tier.requiredLevel;
             final canAfford = state.finance.cash >= tier.upgradeCost;
 
             return CozyCard(
@@ -1024,6 +1241,9 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                           ),
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      _levelBadge(tier.requiredLevel, momLevel),
+                      const SizedBox(width: 4),
                       if (currentTier == tier)
                         const CozyPillBadge(
                           label: 'Current',
@@ -1075,10 +1295,14 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                   if (isNext) ...[
                     const SizedBox(height: 10),
                     CozyPrimaryButton(
-                      label: 'Upgrade to ${tier.label} (${formatPeso(tier.upgradeCost)})',
-                      icon: Icons.celebration_rounded,
+                      label: levelUnlocked
+                          ? 'Upgrade to ${tier.label} (${formatPeso(tier.upgradeCost)})'
+                          : 'Unlocks at Mom Lv.${tier.requiredLevel}',
+                      icon: levelUnlocked
+                          ? Icons.celebration_rounded
+                          : Icons.lock_rounded,
                       expanded: true,
-                      onPressed: canAfford
+                      onPressed: (levelUnlocked && canAfford)
                           ? () {
                               final ok = widget.controller.upgradeHouseTier();
                               if (ok) {
@@ -1113,9 +1337,8 @@ class _DecorShopSheetState extends State<DecorShopSheet>
       }
     }
 
-    final placedOwnedCount = entries
-        .where((e) => c.placedCountForItem(e.id) > 0)
-        .length;
+    final placedOwnedCount =
+        entries.where((e) => c.placedCountForItem(e.id) > 0).length;
     final unplacedOwnedCount = c.unplacedOwnedFurnitureIds.length +
         c.unplacedOwnedApplianceIds.length;
 
@@ -1403,7 +1626,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                       isAppliance: isAppliance,
                     );
                     if (placed != null) {
-                      widget.audio.playSuccess();
+                      widget.audio.playWoodThud();
                       _closeSheetIfPushed();
                       widget.onPlaceAndArrange?.call(
                         placed.instanceId,
@@ -1417,7 +1640,7 @@ class _DecorShopSheetState extends State<DecorShopSheet>
               else ...[
                 OutlinedButton.icon(
                   onPressed: () {
-                    widget.audio.playTap();
+                    widget.audio.playWoodThud();
                     widget.controller.storeFurniture(firstInstance!.instanceId);
                   },
                   icon: const Icon(Icons.inventory_2_outlined, size: 15),
@@ -1430,9 +1653,9 @@ class _DecorShopSheetState extends State<DecorShopSheet>
                     side: const BorderSide(color: CozyPalette.softBorder),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
-                      vertical: 6,
+                      vertical: 8,
                     ),
-                    minimumSize: const Size(0, 34),
+                    minimumSize: const Size(0, 40),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
@@ -1460,4 +1683,150 @@ class _DecorShopSheetState extends State<DecorShopSheet>
       ),
     );
   }
+}
+
+/// Subtle right-edge scroll fade hint for horizontal tab/filter strips.
+class _RightEdgeFade extends StatelessWidget {
+  const _RightEdgeFade({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [Colors.white, Colors.white, Colors.transparent],
+        stops: [0.0, 0.90, 1.0],
+      ).createShader(bounds),
+      child: child,
+    );
+  }
+}
+
+/// Real miniature tiled texture swatch painter for wallpapers and floorings.
+class _SurfaceSwatchPainter extends CustomPainter {
+  const _SurfaceSwatchPainter({
+    required this.patternKey,
+    required this.primary,
+    required this.secondary,
+  });
+
+  final String patternKey;
+  final Color primary;
+  final Color secondary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = Paint()..color = primary;
+    final fg = Paint()..color = secondary;
+    canvas.drawRect(Offset.zero & size, bg);
+
+    switch (patternKey) {
+      case 'stripes':
+        for (double x = 0; x < size.width; x += 10) {
+          canvas.drawRect(Rect.fromLTWH(x, 0, 4.5, size.height), fg);
+        }
+      case 'wood_planks':
+        final seam = Paint()
+          ..color = CozyPalette.cocoaInk.withValues(alpha: 0.22)
+          ..strokeWidth = 1.0;
+        for (var row = 0; row < 4; row++) {
+          final y = row * (size.height / 4);
+          if (row.isOdd) {
+            canvas.drawRect(
+              Rect.fromLTWH(0, y, size.width, size.height / 4),
+              Paint()..color = secondary.withValues(alpha: 0.45),
+            );
+          }
+          canvas.drawLine(Offset(0, y), Offset(size.width, y), seam);
+          final jointX = row.isEven ? size.width * 0.55 : size.width * 0.28;
+          canvas.drawLine(
+            Offset(jointX, y),
+            Offset(jointX, y + size.height / 4),
+            seam,
+          );
+        }
+      case 'terracotta':
+      case 'tiles':
+        final tile = size.width / 3;
+        final grout = Paint()
+          ..color = secondary.withValues(alpha: 0.65)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2;
+        for (var r = 0; r < 3; r++) {
+          for (var c = 0; c < 3; c++) {
+            final rect = Rect.fromLTWH(c * tile, r * tile, tile, tile);
+            if ((r + c).isOdd && patternKey == 'terracotta') {
+              canvas.drawRect(
+                rect,
+                Paint()..color = secondary.withValues(alpha: 0.35),
+              );
+            }
+            canvas.drawRect(rect, grout);
+          }
+        }
+      case 'checker':
+        const count = 4;
+        final cell = size.width / count;
+        for (var r = 0; r < count; r++) {
+          for (var c = 0; c < count; c++) {
+            if ((r + c).isOdd) {
+              canvas.drawRect(
+                Rect.fromLTWH(c * cell, r * cell, cell, cell),
+                fg,
+              );
+            }
+          }
+        }
+      case 'woven':
+        final stripe = Paint()..color = secondary.withValues(alpha: 0.55);
+        for (double i = 0; i < size.width; i += 8) {
+          canvas.drawRect(Rect.fromLTWH(i, 0, 2.5, size.height), stripe);
+          canvas.drawRect(Rect.fromLTWH(0, i, size.width, 2.5), stripe);
+        }
+      case 'floral':
+        final center = Paint()..color = CozyPalette.butterYellow;
+        final pts = [
+          Offset(size.width * 0.26, size.height * 0.28),
+          Offset(size.width * 0.72, size.height * 0.26),
+          Offset(size.width * 0.50, size.height * 0.58),
+          Offset(size.width * 0.24, size.height * 0.78),
+          Offset(size.width * 0.78, size.height * 0.76),
+        ];
+        for (final p in pts) {
+          for (var a = 0; a < 4; a++) {
+            final dx = a == 0 ? 3.5 : (a == 1 ? -3.5 : 0.0);
+            final dy = a == 2 ? 3.5 : (a == 3 ? -3.5 : 0.0);
+            canvas.drawCircle(p.translate(dx, dy), 2.8, fg);
+          }
+          canvas.drawCircle(p, 2.0, center);
+        }
+      default: // 'solid' / soft plaster dapple
+        final dapple = Paint()..color = secondary.withValues(alpha: 0.35);
+        canvas.drawCircle(
+          Offset(size.width * 0.25, size.height * 0.3),
+          size.width * 0.22,
+          dapple,
+        );
+        canvas.drawCircle(
+          Offset(size.width * 0.72, size.height * 0.68),
+          size.width * 0.26,
+          dapple,
+        );
+        canvas.drawCircle(
+          Offset(size.width * 0.65, size.height * 0.22),
+          size.width * 0.14,
+          dapple,
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SurfaceSwatchPainter oldDelegate) =>
+      oldDelegate.patternKey != patternKey ||
+      oldDelegate.primary != primary ||
+      oldDelegate.secondary != secondary;
 }

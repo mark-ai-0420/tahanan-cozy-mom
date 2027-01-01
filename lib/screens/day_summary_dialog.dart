@@ -18,7 +18,8 @@ String _formatPesoSummary(int amount) {
 }
 
 /// Warm end-of-day cozy journal card celebrating meals cooked, chores done,
-/// family love, savings progress, and Mom XP before starting the next morning.
+/// family love, XP earned, house tier progress, and Payday envelopes while
+/// Day N rests behind the modal before rolling to Day N+1 morning.
 class DaySummaryDialog extends StatelessWidget {
   const DaySummaryDialog({
     super.key,
@@ -38,15 +39,6 @@ class DaySummaryDialog extends StatelessWidget {
     return score.clamp(1, 5);
   }
 
-  int _estimatedXpEarned(DaySummaryData summary) {
-    return summary.mealsCooked * 20 +
-        summary.veggiesFed * 12 +
-        summary.choresDone * 18 +
-        (summary.baonPacked ? 22 : 0) +
-        (summary.billPaidOnTime ? 24 : 0) +
-        summary.milestonesUnlockedToday.length * 35;
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -55,18 +47,30 @@ class DaySummaryDialog extends StatelessWidget {
         final state = controller.state;
         final summary = state.lastDaySummary ??
             DaySummaryData(
-              day: (state.day - 1).clamp(1, 99999),
+              day: state.day,
             );
         final mom = state.momStats;
+        final finance = state.finance;
         final stars = _nutritionStars(summary);
-        final xpEarned = _estimatedXpEarned(summary);
+        final xpEarned = summary.xpEarnedToday;
+        final isPaydayToday = summary.day % finance.paydayIntervalDays == 0;
+        final isPaydayTomorrow = !isPaydayToday &&
+            summary.day + 1 == finance.nextPaydayDay;
+        final streakCount =
+            finance.onTimeBillStreak.clamp(0, FinanceState.maxOnTimeBillStreak);
+        final streakBonus = streakCount * 100;
+        final totalPayday = finance.baseAllowance + streakBonus;
+        final nextTier = state.houseTier.nextTier;
 
+        final deliveryCount = summary.deliveryReceivedCount;
         final highlights = <String>[
           summary.highlightNote,
-          if (summary.baonPacked) 'Packed a warm baon for ${state.phone.husbandName}.',
-          if (summary.billPaidOnTime) 'Paid a household bill on time (+1 Streak!).',
-          if (summary.deliveryReceivedCount > 0)
-            'Received ${summary.deliveryReceivedCount} groceries at 6:30 PM.',
+          if (summary.baonPacked)
+            'Packed a warm baon for ${state.phone.husbandName}.',
+          if (summary.billPaidOnTime)
+            'Paid a household bill on time (+1 Streak!).',
+          if (deliveryCount > 0)
+            'Received $deliveryCount grocer${deliveryCount == 1 ? 'y' : 'ies'} at 5:00 PM.',
           for (final milestone in summary.milestonesUnlockedToday)
             'Milestone unlocked: $milestone',
         ];
@@ -120,14 +124,27 @@ class DaySummaryDialog extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Thank you for filling Tahanan with warmth today.',
+                    'Night settles on Day ${summary.day}. Ready to wake gently into Day ${summary.day + 1}?',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 12.2,
                       color: CozyPalette.cocoaInk.withValues(alpha: 0.75),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  if (isPaydayToday || isPaydayTomorrow) ...[
+                    const SizedBox(height: 12),
+                    _PaydayEnvelopeBanner(
+                      isToday: isPaydayToday,
+                      paydayDay: isPaydayToday
+                          ? summary.day
+                          : finance.nextPaydayDay,
+                      baseAllowance: finance.baseAllowance,
+                      streakCount: streakCount,
+                      streakBonus: streakBonus,
+                      totalPayday: totalPayday,
+                    ),
+                  ],
+                  const SizedBox(height: 12),
                   // Nutrition Stars
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -180,7 +197,7 @@ class DaySummaryDialog extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   // Stats Grid (2x2 safe wrap)
                   Row(
                     children: [
@@ -225,8 +242,8 @@ class DaySummaryDialog extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  // XP progress bar
+                  const SizedBox(height: 10),
+                  // Smoothly animated XP progress bar
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -250,27 +267,46 @@ class DaySummaryDialog extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            Text(
-                              xpEarned > 0
-                                  ? '+$xpEarned XP today'
-                                  : '${mom.xp}/${mom.xpToNextLevel} XP',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: CozyPalette.terracotta,
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: xpEarned > 0
+                                    ? CozyPalette.peach.withValues(alpha: 0.45)
+                                    : CozyPalette.cream,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                xpEarned > 0
+                                    ? '+$xpEarned XP today'
+                                    : '${mom.xp}/${mom.xpToNextLevel} XP',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: CozyPalette.terracotta,
+                                ),
                               ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: LinearProgressIndicator(
-                            value: mom.xpProgress,
-                            minHeight: 10,
-                            backgroundColor: CozyPalette.cream,
-                            color: CozyPalette.terracotta,
-                          ),
+                        TweenAnimationBuilder<double>(
+                          tween: Tween<double>(begin: 0.0, end: mom.xpProgress),
+                          duration: const Duration(milliseconds: 620),
+                          curve: Curves.easeOutCubic,
+                          builder: (context, value, _) {
+                            return ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: LinearProgressIndicator(
+                                value: value.clamp(0.0, 1.0),
+                                minHeight: 10,
+                                backgroundColor: CozyPalette.cream,
+                                color: CozyPalette.terracotta,
+                              ),
+                            );
+                          },
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -283,7 +319,15 @@ class DaySummaryDialog extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
+                  // Next House Tier progress strip
+                  _NextHouseTierStrip(
+                    currentTier: state.houseTier,
+                    nextTier: nextTier,
+                    currentCash: finance.cash,
+                    momLevel: mom.level,
+                  ),
+                  const SizedBox(height: 10),
                   // Highlights
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -310,11 +354,13 @@ class DaySummaryDialog extends StatelessWidget {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text('• ',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      color: CozyPalette.terracotta,
-                                    )),
+                                const Text(
+                                  '• ',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: CozyPalette.terracotta,
+                                  ),
+                                ),
                                 Expanded(
                                   child: Text(
                                     h,
@@ -332,7 +378,7 @@ class DaySummaryDialog extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   ElevatedButton.icon(
                     onPressed: () {
                       audio?.playSuccess();
@@ -353,6 +399,233 @@ class DaySummaryDialog extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _PaydayEnvelopeBanner extends StatelessWidget {
+  const _PaydayEnvelopeBanner({
+    required this.isToday,
+    required this.paydayDay,
+    required this.baseAllowance,
+    required this.streakCount,
+    required this.streakBonus,
+    required this.totalPayday,
+  });
+
+  final bool isToday;
+  final int paydayDay;
+  final int baseAllowance;
+  final int streakCount;
+  final int streakBonus;
+  final int totalPayday;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.88, end: 1.0),
+      duration: const Duration(milliseconds: 520),
+      curve: Curves.easeOutBack,
+      builder: (context, scale, child) {
+        return Transform.scale(scale: scale, child: child);
+      },
+      child: Container(
+        padding: const EdgeInsets.all(11),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: isToday
+                ? [
+                    CozyPalette.warmAmber.withValues(alpha: 0.42),
+                    CozyPalette.peach.withValues(alpha: 0.36),
+                  ]
+                : [
+                    CozyPalette.mint.withValues(alpha: 0.5),
+                    CozyPalette.sageLight.withValues(alpha: 0.65),
+                  ],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: isToday
+                ? CozyPalette.warmAmber.withValues(alpha: 0.85)
+                : CozyPalette.sage.withValues(alpha: 0.65),
+            width: 1.5,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: CozyPalette.warmAmber.withValues(alpha: 0.6),
+                ),
+              ),
+              child: const Center(
+                child: Text('✉️', style: TextStyle(fontSize: 20)),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isToday
+                        ? 'Payday Envelope • Day $paydayDay'
+                        : 'Payday Tomorrow (Day $paydayDay)',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: CozyPalette.cocoaInk,
+                    ),
+                  ),
+                  Text(
+                    'Base ${_formatPesoSummary(baseAllowance)} + Streak +${_formatPesoSummary(streakBonus)} ($streakCount/${FinanceState.maxOnTimeBillStreak}) = ${_formatPesoSummary(totalPayday)}',
+                    style: TextStyle(
+                      fontSize: 10.8,
+                      fontWeight: FontWeight.w600,
+                      color: CozyPalette.cocoaInk.withValues(alpha: 0.82),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NextHouseTierStrip extends StatelessWidget {
+  const _NextHouseTierStrip({
+    required this.currentTier,
+    required this.nextTier,
+    required this.currentCash,
+    required this.momLevel,
+  });
+
+  final HouseTier currentTier;
+  final HouseTier? nextTier;
+  final int currentCash;
+  final int momLevel;
+
+  @override
+  Widget build(BuildContext context) {
+    final targetTier = nextTier;
+    if (targetTier == null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: CozyPalette.mint.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: CozyPalette.sage.withValues(alpha: 0.65)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.cottage_rounded,
+                size: 19, color: Color(0xFF4F7A52)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${currentTier.label} • Dream Home Unlocked!',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: CozyPalette.cocoaInk,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final progress = targetTier.upgradeCost <= 0
+        ? 1.0
+        : (currentCash / targetTier.upgradeCost).clamp(0.0, 1.0);
+    final levelReady = momLevel >= targetTier.requiredLevel;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: CozyPalette.cardSurface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: CozyPalette.softBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.cottage_rounded,
+                  size: 18, color: CozyPalette.sage),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Next House Tier: ${targetTier.label}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w800,
+                    color: CozyPalette.cocoaInk,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: levelReady
+                      ? CozyPalette.mint.withValues(alpha: 0.7)
+                      : CozyPalette.peach.withValues(alpha: 0.38),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'Lv ${targetTier.requiredLevel}',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: CozyPalette.cocoaInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0.0, end: progress),
+            duration: const Duration(milliseconds: 620),
+            curve: Curves.easeOutCubic,
+            builder: (context, value, _) {
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: value.clamp(0.0, 1.0),
+                  minHeight: 8,
+                  backgroundColor: CozyPalette.cream,
+                  color: CozyPalette.sage,
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${_formatPesoSummary(currentCash)} / ${_formatPesoSummary(targetTier.upgradeCost)} (${(progress * 100).round()}%) • ${targetTier.subtitle}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              color: CozyPalette.cocoaInk.withValues(alpha: 0.7),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

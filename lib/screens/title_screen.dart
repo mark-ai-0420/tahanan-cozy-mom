@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tahanan_cozy_mom/audio/cozy_audio_service.dart';
 import 'package:tahanan_cozy_mom/models/models.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
+import 'package:tahanan_cozy_mom/screens/home_screen.dart';
 import 'package:tahanan_cozy_mom/state/game_controller.dart';
 
 /// Cozy welcome screen showcasing the storybook hero illustration,
@@ -36,7 +37,7 @@ class _TitleScreenState extends State<TitleScreen> {
 
   String _selectedOutfitHex = _outfitSwatches.first.hex;
   GamePacingMode _selectedPacingMode = GamePacingMode.playableDays;
-  bool _showNewFamilyForm = false;
+  late bool _showNewFamilyForm;
   bool _isStarting = false;
 
   @override
@@ -45,6 +46,7 @@ class _TitleScreenState extends State<TitleScreen> {
     _momController = TextEditingController(text: 'Maya');
     _toddlerController = TextEditingController(text: 'Milo');
     _husbandController = TextEditingController(text: 'Paolo');
+    _showNewFamilyForm = !_canContinue;
   }
 
   @override
@@ -102,7 +104,7 @@ class _TitleScreenState extends State<TitleScreen> {
             child: SafeArea(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  if (constraints.maxWidth >= 840) {
+                  if (constraints.maxWidth >= HomeScreen.desktopBreakpoint) {
                     return _buildDesktopLayout(context, state);
                   }
                   return _buildMobileLayout(context, state);
@@ -115,26 +117,73 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
-  Widget _buildMobileLayout(BuildContext context, GameState state) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeroBanner(),
-              const SizedBox(height: 18),
-              _buildTitleHeader(context),
-              const SizedBox(height: 18),
-              _buildActionSection(context, state),
-              const SizedBox(height: 18),
-              const Center(child: _OfflineBadgePill()),
-            ],
+  Widget _buildStickyMoveInBar({EdgeInsetsGeometry? padding}) {
+    return Container(
+      padding: padding ?? const EdgeInsets.fromLTRB(18, 10, 18, 12),
+      decoration: BoxDecoration(
+        color: CozyPalette.cream.withValues(alpha: 0.96),
+        border: const Border(
+          top: BorderSide(color: CozyPalette.softBorder, width: 1.1),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: CozyPalette.cocoaInk.withValues(alpha: 0.08),
+            blurRadius: 10,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _isStarting ? null : _handleStartNewFamily,
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size.fromHeight(46),
+              ),
+              icon: const Icon(Icons.door_front_door_rounded),
+              label: Text(_isStarting ? 'Moving In…' : 'Move Into Tahanan'),
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildMobileLayout(BuildContext context, GameState state) {
+    return Column(
+      children: [
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  12,
+                  18,
+                  _showNewFamilyForm ? 12 : 24,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildHeroBanner(compact: _showNewFamilyForm),
+                    SizedBox(height: _showNewFamilyForm ? 12 : 18),
+                    _buildTitleHeader(context, compact: _showNewFamilyForm),
+                    SizedBox(height: _showNewFamilyForm ? 12 : 18),
+                    _buildActionSection(context, state),
+                    const SizedBox(height: 14),
+                    const Center(child: _OfflineBadgePill()),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_showNewFamilyForm) _buildStickyMoveInBar(),
+      ],
     );
   }
 
@@ -169,16 +218,28 @@ class _TitleScreenState extends State<TitleScreen> {
             const SizedBox(width: 16),
             Expanded(
               flex: 48,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 24, 28, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildDesktopRightHeader(context),
-                    const SizedBox(height: 16),
-                    _buildActionSection(context, state),
-                  ],
-                ),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(16, 20, 28, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildDesktopRightHeader(context),
+                            const SizedBox(height: 14),
+                            _buildActionSection(context, state),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_showNewFamilyForm)
+                    _buildStickyMoveInBar(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 28, 16),
+                    ),
+                ],
               ),
             ),
           ],
@@ -225,7 +286,7 @@ class _TitleScreenState extends State<TitleScreen> {
           curve: Curves.easeOutCubic,
           child: _showNewFamilyForm
               ? Padding(
-                  padding: const EdgeInsets.only(top: 14),
+                  padding: const EdgeInsets.only(top: 12),
                   child: _buildCustomizationCard(context),
                 )
               : const SizedBox.shrink(),
@@ -234,11 +295,11 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
-  Widget _buildHeroBanner() {
+  Widget _buildHeroBanner({bool compact = false}) {
     return Container(
       decoration: BoxDecoration(
         color: CozyPalette.cardSurface,
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(compact ? 22 : 28),
         border: Border.all(
           color: CozyPalette.honeyWood.withValues(alpha: 0.45),
           width: 2.2,
@@ -252,9 +313,9 @@ class _TitleScreenState extends State<TitleScreen> {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(compact ? 20 : 26),
         child: AspectRatio(
-          aspectRatio: 16 / 9,
+          aspectRatio: compact ? 2.1 : 16 / 9,
           child: Image.asset(
             'assets/images/hero_banner.png',
             fit: BoxFit.cover,
@@ -274,10 +335,10 @@ class _TitleScreenState extends State<TitleScreen> {
                   children: [
                     Icon(
                       Icons.cottage_rounded,
-                      size: 62,
+                      size: compact ? 46 : 62,
                       color: CozyPalette.terracotta.withValues(alpha: 0.9),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     const Text(
                       'Sunlit Filipino Home',
                       style: TextStyle(
@@ -295,14 +356,14 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
-  Widget _buildTitleHeader(BuildContext context) {
+  Widget _buildTitleHeader(BuildContext context, {bool compact = false}) {
     return Column(
       children: [
         Text(
           'Tahanan',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                fontSize: 38,
+                fontSize: compact ? 32 : 38,
                 letterSpacing: -0.6,
                 color: CozyPalette.cocoaInk,
               ),
@@ -314,30 +375,32 @@ class _TitleScreenState extends State<TitleScreen> {
           style: Theme.of(context).textTheme.titleMedium?.copyWith(
                 color: CozyPalette.terracotta,
                 fontWeight: FontWeight.w700,
-                fontSize: 16,
+                fontSize: compact ? 14.5 : 16,
               ),
         ),
-        const SizedBox(height: 6),
-        Text(
-          'Your little home, nourished with love',
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                fontStyle: FontStyle.italic,
-                color: CozyPalette.cocoaInk.withValues(alpha: 0.74),
-              ),
-        ),
+        if (!compact) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Your little home, nourished with love',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontStyle: FontStyle.italic,
+                  color: CozyPalette.cocoaInk.withValues(alpha: 0.74),
+                ),
+          ),
+        ],
       ],
     );
   }
 
-  Widget _buildContinueCard(dynamic state) {
-    final momName = widget.controller.state.momStats.name;
-    final toddlerName = widget.controller.state.toddler.name;
-    final husbandName = widget.controller.state.phone.husbandName;
-    final day = widget.controller.state.day;
-    final level = widget.controller.state.momStats.level;
+  Widget _buildContinueCard(GameState state) {
+    final momName = state.momStats.name;
+    final toddlerName = state.toddler.name;
+    final husbandName = state.phone.husbandName;
+    final day = state.day;
+    final level = state.momStats.level;
     final outfit = CozyPalette.colorFromHex(
-      widget.controller.state.momStats.outfitColorHex,
+      state.momStats.outfitColorHex,
     );
 
     return Material(
@@ -437,7 +500,7 @@ class _TitleScreenState extends State<TitleScreen> {
         setState(() => _showNewFamilyForm = !_showNewFamilyForm);
       },
       style: ElevatedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
       ),
       icon: Icon(
         _showNewFamilyForm ? Icons.expand_less_rounded : Icons.favorite_rounded,
@@ -446,12 +509,212 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
+  Widget _buildMiniOutfitAvatar() {
+    final dressColor = CozyPalette.colorFromHex(_selectedOutfitHex);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: dressColor.withValues(alpha: 0.24),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dressColor.withValues(alpha: 0.9),
+          width: 1.6,
+        ),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Soft dress silhouette
+          Positioned(
+            bottom: 4,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              width: 28,
+              height: 18,
+              decoration: BoxDecoration(
+                color: dressColor,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(12),
+                  bottom: Radius.circular(6),
+                ),
+                border: Border.all(
+                  color: CozyPalette.cocoaInk.withValues(alpha: 0.35),
+                  width: 1.2,
+                ),
+              ),
+            ),
+          ),
+          // Hair bun
+          Positioned(
+            top: 4,
+            child: Container(
+              width: 12,
+              height: 10,
+              decoration: const BoxDecoration(
+                color: Color(0xFF4A332A),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          // Warm face
+          Positioned(
+            top: 10,
+            child: Container(
+              width: 20,
+              height: 19,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF3C9A5),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: CozyPalette.cocoaInk.withValues(alpha: 0.35),
+                  width: 1.1,
+                ),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  // Rosy cheeks
+                  Positioned(
+                    bottom: 4,
+                    left: 3,
+                    child: Container(
+                      width: 3.5,
+                      height: 2.5,
+                      decoration: BoxDecoration(
+                        color: CozyPalette.roseHeart.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 4,
+                    right: 3,
+                    child: Container(
+                      width: 3.5,
+                      height: 2.5,
+                      decoration: BoxDecoration(
+                        color: CozyPalette.roseHeart.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  // Happy eyes
+                  Positioned(
+                    top: 6,
+                    left: 5,
+                    child: Container(
+                      width: 2.2,
+                      height: 2.2,
+                      decoration: const BoxDecoration(
+                        color: CozyPalette.cocoaInk,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 6,
+                    right: 5,
+                    child: Container(
+                      width: 2.2,
+                      height: 2.2,
+                      decoration: const BoxDecoration(
+                        color: CozyPalette.cocoaInk,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOutfitSwatchChip(({String label, String hex}) swatch) {
+    final color = CozyPalette.colorFromHex(swatch.hex);
+    final isSelected = _selectedOutfitHex == swatch.hex;
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      excludeSemantics: true,
+      label: 'Outfit color ${swatch.label}',
+      child: InkWell(
+        onTap: () {
+          widget.audio?.playTap();
+          setState(() => _selectedOutfitHex = swatch.hex);
+        },
+        borderRadius: BorderRadius.circular(16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? color.withValues(alpha: 0.35)
+                : CozyPalette.cream,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color:
+                  isSelected ? CozyPalette.terracotta : CozyPalette.softBorder,
+              width: isSelected ? 2 : 1.2,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: CozyPalette.cocoaInk.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: isSelected
+                    ? const Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: CozyPalette.cocoaInk,
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  swatch.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: CozyPalette.cocoaInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCustomizationCard(BuildContext context) {
+    final selectedSwatch = _outfitSwatches.firstWhere(
+      (s) => s.hex == _selectedOutfitHex,
+      orElse: () => _outfitSwatches.first,
+    );
+
+    final isCompactNames = MediaQuery.sizeOf(context).width < 380;
+
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: CozyPalette.cardSurface,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: CozyPalette.softBorder, width: 1.5),
         boxShadow: [
           BoxShadow(
@@ -469,7 +732,7 @@ class _TitleScreenState extends State<TitleScreen> {
               const Icon(
                 Icons.family_restroom_rounded,
                 color: CozyPalette.terracotta,
-                size: 22,
+                size: 20,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -480,125 +743,99 @@ class _TitleScreenState extends State<TitleScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           TextField(
             controller: _momController,
             textCapitalization: TextCapitalization.words,
             maxLength: 18,
-            decoration: const InputDecoration(
-              labelText: 'Mom Name',
+            decoration: InputDecoration(
+              labelText: isCompactNames ? 'Mom' : 'Mom Name',
               counterText: '',
-              prefixIcon: Icon(Icons.face_3_rounded, color: CozyPalette.terracotta),
+              isDense: true,
+              prefixIcon: const Icon(Icons.face_3_rounded, color: CozyPalette.terracotta),
             ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _toddlerController,
-            textCapitalization: TextCapitalization.words,
-            maxLength: 18,
-            decoration: const InputDecoration(
-              labelText: 'Toddler Name',
-              counterText: '',
-              prefixIcon:
-                  Icon(Icons.child_care_rounded, color: CozyPalette.warmAmber),
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _husbandController,
-            textCapitalization: TextCapitalization.words,
-            maxLength: 18,
-            decoration: const InputDecoration(
-              labelText: 'Husband Name',
-              counterText: '',
-              prefixIcon: Icon(Icons.face_rounded, color: CozyPalette.skyBlue),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            'Mom’s Cozy Outfit Color',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
           ),
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: _outfitSwatches.map((swatch) {
-              final color = CozyPalette.colorFromHex(swatch.hex);
-              final isSelected = _selectedOutfitHex == swatch.hex;
-              return Semantics(
-                button: true,
-                selected: isSelected,
-                label: 'Outfit color ${swatch.label}',
-                child: InkWell(
-                  onTap: () {
-                    widget.audio?.playTap();
-                    setState(() => _selectedOutfitHex = swatch.hex);
-                  },
-                  borderRadius: BorderRadius.circular(18),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? color.withValues(alpha: 0.35)
-                          : CozyPalette.cream,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: isSelected
-                            ? CozyPalette.terracotta
-                            : CozyPalette.softBorder,
-                        width: isSelected ? 2 : 1.2,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 20,
-                          height: 20,
-                          decoration: BoxDecoration(
-                            color: color,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: CozyPalette.cocoaInk.withValues(alpha: 0.25),
-                            ),
-                          ),
-                          child: isSelected
-                              ? const Icon(
-                                  Icons.check_rounded,
-                                  size: 14,
-                                  color: CozyPalette.cocoaInk,
-                                )
-                              : null,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          swatch.label,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: CozyPalette.cocoaInk,
-                          ),
-                        ),
-                      ],
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _toddlerController,
+                  textCapitalization: TextCapitalization.words,
+                  maxLength: 18,
+                  decoration: InputDecoration(
+                    labelText: isCompactNames ? 'Toddler' : 'Toddler Name',
+                    counterText: '',
+                    isDense: true,
+                    prefixIcon: const Icon(
+                      Icons.child_care_rounded,
+                      color: CozyPalette.warmAmber,
                     ),
                   ),
                 ),
-              );
-            }).toList(),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _husbandController,
+                  textCapitalization: TextCapitalization.words,
+                  maxLength: 18,
+                  decoration: InputDecoration(
+                    labelText: isCompactNames ? 'Husband' : 'Husband Name',
+                    counterText: '',
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.face_rounded, color: CozyPalette.skyBlue),
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _buildMiniOutfitAvatar(),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Mom’s Cozy Outfit Color',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    Text(
+                      'Wearing ${selectedSwatch.label}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: CozyPalette.cocoaInk.withValues(alpha: 0.68),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _buildOutfitSwatchChip(_outfitSwatches[0])),
+              const SizedBox(width: 8),
+              Expanded(child: _buildOutfitSwatchChip(_outfitSwatches[1])),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _buildOutfitSwatchChip(_outfitSwatches[2])),
+              const SizedBox(width: 8),
+              Expanded(child: _buildOutfitSwatchChip(_outfitSwatches[3])),
+            ],
+          ),
+          const SizedBox(height: 12),
           _buildPacingSelector(context),
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
-            onPressed: _isStarting ? null : _handleStartNewFamily,
-            icon: const Icon(Icons.door_front_door_rounded),
-            label: Text(_isStarting ? 'Moving In…' : 'Move Into Tahanan'),
-          ),
         ],
       ),
     );
@@ -615,7 +852,7 @@ class _TitleScreenState extends State<TitleScreen> {
                 fontWeight: FontWeight.w700,
               ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Row(
           children: [
             for (var i = 0; i < GamePacingMode.values.length; i++) ...[
@@ -668,6 +905,7 @@ class _TitleScreenState extends State<TitleScreen> {
     return Semantics(
       button: true,
       selected: isSelected,
+      excludeSemantics: true,
       label: 'Daily pace ${mode.label}',
       child: Material(
         color: Colors.transparent,

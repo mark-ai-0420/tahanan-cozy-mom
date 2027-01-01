@@ -523,6 +523,9 @@ class PhoneState {
     this.baonQuality,
     this.pendingHusbandDelivery = const {},
     this.calledHusbandToday = false,
+    this.budgetRequestedToday = false,
+    this.pabiliCountToday = 0,
+    this.missYouCountToday = 0,
     this.activeIncomingCall,
     this.messages = const [],
     this.plannedDates = const [],
@@ -532,6 +535,9 @@ class PhoneState {
     this.lastIncomingCallDay = 0,
   });
 
+  static const int maxPabiliPerDay = 2;
+  static const int maxMissYouPerDay = 2;
+
   final String husbandName;
   final double loveScore;
   final bool husbandAtWork;
@@ -539,6 +545,9 @@ class PhoneState {
   final MealQuality? baonQuality;
   final Map<String, int> pendingHusbandDelivery;
   final bool calledHusbandToday;
+  final bool budgetRequestedToday;
+  final int pabiliCountToday;
+  final int missYouCountToday;
   final IncomingCallEvent? activeIncomingCall;
   final List<ChatMessage> messages;
   final List<PlannedDate> plannedDates;
@@ -546,6 +555,11 @@ class PhoneState {
   final List<FamilyMemory> memories;
   final int incomingCallCount;
   final int lastIncomingCallDay;
+
+  bool get canRequestBudgetToday => !budgetRequestedToday;
+  int get remainingPabiliToday =>
+      (maxPabiliPerDay - pabiliCountToday).clamp(0, maxPabiliPerDay);
+  bool get canMissYouToday => missYouCountToday < maxMissYouPerDay;
 
   PhoneState copyWith({
     String? husbandName,
@@ -556,6 +570,9 @@ class PhoneState {
     bool clearBaonQuality = false,
     Map<String, int>? pendingHusbandDelivery,
     bool? calledHusbandToday,
+    bool? budgetRequestedToday,
+    int? pabiliCountToday,
+    int? missYouCountToday,
     IncomingCallEvent? activeIncomingCall,
     bool clearActiveIncomingCall = false,
     List<ChatMessage>? messages,
@@ -574,6 +591,10 @@ class PhoneState {
       pendingHusbandDelivery:
           pendingHusbandDelivery ?? this.pendingHusbandDelivery,
       calledHusbandToday: calledHusbandToday ?? this.calledHusbandToday,
+      budgetRequestedToday: budgetRequestedToday ?? this.budgetRequestedToday,
+      pabiliCountToday: (pabiliCountToday ?? this.pabiliCountToday).clamp(0, 99),
+      missYouCountToday:
+          (missYouCountToday ?? this.missYouCountToday).clamp(0, 99),
       activeIncomingCall: clearActiveIncomingCall
           ? null
           : (activeIncomingCall ?? this.activeIncomingCall),
@@ -597,6 +618,9 @@ class PhoneState {
         'baonQuality': baonQuality?.name,
         'pendingHusbandDelivery': pendingHusbandDelivery,
         'calledHusbandToday': calledHusbandToday,
+        'budgetRequestedToday': budgetRequestedToday,
+        'pabiliCountToday': pabiliCountToday,
+        'missYouCountToday': missYouCountToday,
         'activeIncomingCall': activeIncomingCall?.toJson(),
         'messages': messages.map((m) => m.toJson()).toList(),
         'plannedDates': plannedDates.map((d) => d.toJson()).toList(),
@@ -619,6 +643,9 @@ class PhoneState {
           : readEnum(MealQuality.values, rawBaonQuality, MealQuality.warm),
       pendingHusbandDelivery: readStringIntMap(json, 'pendingHusbandDelivery'),
       calledHusbandToday: readBool(json, 'calledHusbandToday'),
+      budgetRequestedToday: readBool(json, 'budgetRequestedToday'),
+      pabiliCountToday: readInt(json, 'pabiliCountToday', 0).clamp(0, 99),
+      missYouCountToday: readInt(json, 'missYouCountToday', 0).clamp(0, 99),
       activeIncomingCall:
           callMap == null ? null : IncomingCallEvent.fromJson(callMap),
       messages: readObjectList(json, 'messages')

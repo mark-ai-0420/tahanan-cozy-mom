@@ -19,6 +19,35 @@ abstract final class FurniturePainter {
     'bookshelf_oak',
   };
 
+  static const Set<String> _smallTabletopAndCounterIds = {
+    'table_lamp_peach',
+    'bedside_amber_lamp',
+    'nursery_cloud_lamp',
+    'laundry_glow_lamp',
+    'rice_cooker',
+    'blender',
+    'air_fryer',
+  };
+
+  /// True for tabletop lamps and countertop appliances that scale at ~0.56 tileW
+  /// and auto-elevate onto desks, nightstands, or prep counters.
+  static bool isSmallSurfaceItem(String itemId) =>
+      _smallTabletopAndCounterIds.contains(itemId);
+
+  /// Surface top height in pixels for items that support tabletop elevation.
+  static double surfaceElevationFor(String itemId, double s) {
+    switch (itemId) {
+      case 'cozy_desk':
+        return 21.5 * s;
+      case 'nightstand_rattan':
+        return 17.5 * s;
+      case 'prep_counter':
+        return 23.0 * s;
+      default:
+        return 0.0;
+    }
+  }
+
   /// Returns `(drawW, drawH)` honoring 90-degree rotation quarter turns.
   static (int, int) rotatedFootprint(int w, int h, int quarterTurns) {
     return (quarterTurns % 2 == 1) ? (h, w) : (w, h);
@@ -45,11 +74,35 @@ abstract final class FurniturePainter {
     bool isGhost = false,
     bool isLit = true,
     bool isWatered = false,
+    double surfaceElevationPx = 0.0,
+    Offset shadowOffset = Offset.zero,
+    double scaleX = 1.0,
+    double scaleY = 1.0,
+    double hopOffsetPx = 0.0,
+    double tiltRadians = 0.0,
+    double breezeMultiplier = 1.0,
     ui.Image? spriteOverride,
   }) {
     final (w, h) = rotatedFootprint(width, height, rotationQuarterTurns);
     final s = iso.tileWidth / 54.0;
     final center = iso.footprintCenter(gx, gy, w, h);
+
+    if (itemId == 'pendant_glow_lamp' && !isGhost) {
+      return paintPendantOverlay(
+        canvas,
+        iso,
+        gx: gx,
+        gy: gy,
+        primary: primary,
+        accent: accent,
+        timeSeconds: timeSeconds,
+        isLit: isLit,
+        isSelected: isSelected,
+        rotationQuarterTurns: rotationQuarterTurns,
+        breezeMultiplier: breezeMultiplier,
+        spriteOverride: spriteOverride,
+      );
+    }
 
     if (isSelected && !isGhost) {
       final diamond = iso.tileDiamond(
@@ -74,28 +127,38 @@ abstract final class FurniturePainter {
 
     if (isGhost) {
       final pulse = 0.62 + math.sin(timeSeconds * 4.5) * 0.16;
-      final bounds = Rect.fromCenter(
-        center: Offset(center.dx, center.dy - iso.tileHeight),
-        width: iso.tileWidth * (w + 1.4),
-        height: iso.tileWidth * 3.0,
-      );
+      final bounds = _ghostLayerBounds(iso, iconKey, itemId, w, h, gx, gy, center, s);
       canvas.saveLayer(
         bounds,
         Paint()..color = Colors.white.withValues(alpha: pulse),
       );
-      // Dashed-feeling luminous footprint highlight
-      final d = iso.tileDiamond(gx, gy, width: w.toDouble(), height: h.toDouble(), z: 1.5);
-      canvas.drawPath(
-        d,
-        Paint()..color = CozyPalette.mint.withValues(alpha: 0.36),
-      );
-      canvas.drawPath(
-        d,
-        Paint()
-          ..color = CozyPalette.sage.withValues(alpha: 0.92)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0 * s,
-      );
+      if (iconKey != 'wall_frame' && iconKey != 'fairy_lights') {
+        final d = iso.tileDiamond(gx, gy, width: w.toDouble(), height: h.toDouble(), z: 1.5);
+        canvas.drawPath(
+          d,
+          Paint()..color = CozyPalette.mint.withValues(alpha: 0.36),
+        );
+        canvas.drawPath(
+          d,
+          Paint()
+            ..color = CozyPalette.sage.withValues(alpha: 0.92)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0 * s,
+        );
+      }
+    }
+
+    final hasTransform = scaleX != 1.0 ||
+        scaleY != 1.0 ||
+        hopOffsetPx != 0.0 ||
+        tiltRadians != 0.0;
+    final pivot = Offset(center.dx, center.dy + iso.tileHeight * 0.18 - surfaceElevationPx);
+    if (hasTransform) {
+      canvas.save();
+      canvas.translate(pivot.dx, pivot.dy - hopOffsetPx);
+      if (tiltRadians != 0.0) canvas.rotate(tiltRadians);
+      canvas.scale(scaleX, scaleY);
+      canvas.translate(-pivot.dx, -pivot.dy);
     }
 
     LampAnchor? anchor;
@@ -119,14 +182,19 @@ abstract final class FurniturePainter {
         hasLaptopOverlay: hasLaptopOverlay,
         isLit: isLit,
         isWatered: isWatered,
+        surfaceElevationPx: surfaceElevationPx,
+        shadowOffset: shadowOffset,
       );
-      if (isGhost) {
-        canvas.restore();
-      }
+      if (hasTransform) canvas.restore();
+      if (isGhost) canvas.restore();
       return isGhost ? null : anchor;
     }
 
     final outline = CozyPalette.outlinePaint(strokeWidth: 1.15 * s, alpha: 0.46);
+    if (surfaceElevationPx != 0.0) {
+      canvas.save();
+      canvas.translate(0, -surfaceElevationPx);
+    }
 
     switch (iconKey) {
       case 'sofa':
@@ -250,19 +318,263 @@ abstract final class FurniturePainter {
         _drawFallbackBox(canvas, iso, gx, gy, w, h, primary, accent, s, outline);
     }
 
+    if (surfaceElevationPx != 0.0) {
+      canvas.restore();
+      if (anchor != null) {
+        anchor = LampAnchor(
+          position: anchor.position.translate(0, -surfaceElevationPx),
+          radius: anchor.radius,
+          color: anchor.color,
+          strength: anchor.strength,
+        );
+      }
+    }
+
     if (emitsWarmLight && isLit && anchor == null) {
       anchor = LampAnchor(
-        position: iso.footprintCenter(gx, gy, w, h, z: 32 * s),
+        position: iso.footprintCenter(gx, gy, w, h, z: 32 * s + surfaceElevationPx),
         radius: iso.tileWidth * 2.3,
         color: CozyPalette.warmAmber,
         strength: 0.9,
       );
     }
 
-    if (isGhost) {
-      canvas.restore();
-    }
+    if (hasTransform) canvas.restore();
+    if (isGhost) canvas.restore();
     return isGhost ? null : anchor;
+  }
+
+  static Rect _ghostLayerBounds(
+    IsoMath iso,
+    String iconKey,
+    String itemId,
+    int w,
+    int h,
+    double gx,
+    double gy,
+    Offset center,
+    double s,
+  ) {
+    if (iconKey == 'rug' || iconKey == 'play_mat') {
+      final span = (w + h).toDouble();
+      return Rect.fromCenter(
+        center: center,
+        width: iso.tileWidth * span * 0.95,
+        height: iso.tileHeight * span * 0.95 + 12 * s,
+      );
+    }
+    if (iconKey == 'wall_frame' || iconKey == 'fairy_lights') {
+      final wallZ = iconKey == 'fairy_lights'
+          ? iso.wallHeight * 0.68
+          : iso.wallHeight * 0.54;
+      final wallC = iso.gridToScreen(
+        (gx + w * 0.5).clamp(0.55, 5.25).toDouble(),
+        0.04,
+        z: wallZ,
+      );
+      return Rect.fromCenter(
+        center: wallC,
+        width: iso.tileWidth * (iconKey == 'fairy_lights' ? 2.2 : 1.2),
+        height: iso.tileWidth * 1.4,
+      );
+    }
+    if (isSmallSurfaceItem(itemId)) {
+      return Rect.fromCenter(
+        center: Offset(center.dx, center.dy - iso.tileHeight * 0.55),
+        width: iso.tileWidth * 1.15,
+        height: iso.tileWidth * 1.25,
+      );
+    }
+    if (_tallOneByOneItemIds.contains(itemId)) {
+      return Rect.fromCenter(
+        center: Offset(center.dx, center.dy - iso.tileHeight * 1.15),
+        width: iso.tileWidth * 1.55,
+        height: iso.tileWidth * 2.25,
+      );
+    }
+    final maxDim = math.max(w, h).toDouble();
+    final minDim = math.min(w, h).toDouble();
+    final widthTiles = (maxDim >= 2 && minDim >= 2)
+        ? 2.4
+        : (maxDim >= 2 ? 2.0 : 1.45);
+    final heightTiles = (maxDim >= 2 && minDim >= 2)
+        ? 2.35
+        : (maxDim >= 2 ? 1.95 : 1.65);
+    return Rect.fromCenter(
+      center: Offset(center.dx, center.dy - iso.tileHeight * 0.85),
+      width: iso.tileWidth * widthTiles,
+      height: iso.tileWidth * heightTiles,
+    );
+  }
+
+  /// Dedicated ceiling overlay pass rendering `pendant_glow_lamp` suspended
+  /// from a brass ceiling canopy with slow pendulum breeze sway and a synced
+  /// floor light pool underneath!
+  static LampAnchor? paintPendantOverlay(
+    Canvas canvas,
+    IsoMath iso, {
+    required double gx,
+    required double gy,
+    required Color primary,
+    required Color accent,
+    required double timeSeconds,
+    required bool isLit,
+    bool isSelected = false,
+    int rotationQuarterTurns = 0,
+    double breezeMultiplier = 1.0,
+    ui.Image? spriteOverride,
+  }) {
+    final s = iso.tileWidth / 54.0;
+    final floorC = iso.tileCenter(gx, gy);
+    final canopyY = math.min(
+      floorC.dy - 92 * s,
+      iso.origin.dy - iso.wallHeight * 0.84,
+    );
+    final canopy = Offset(floorC.dx, canopyY);
+    final swayAngle =
+        math.sin(timeSeconds * 1.15 + gx * 0.7) * 0.052 * breezeMultiplier;
+    final dropLen = (floorC.dy - 48 * s - canopy.dy).clamp(32.0 * s, 118.0 * s);
+
+    if (isSelected) {
+      final diamond = iso.tileDiamond(gx - 0.04, gy - 0.04, width: 1.08, height: 1.08, z: 1.0);
+      canvas.drawPath(diamond, Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.25));
+      canvas.drawPath(
+        diamond,
+        Paint()
+          ..color = CozyPalette.terracotta.withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0 * s,
+      );
+    }
+
+    // Subtle synced floor light pool shifting with the pendulum sway
+    if (isLit) {
+      final poolShiftX = math.sin(swayAngle) * 26.0 * s;
+      final poolCenter = Offset(floorC.dx + poolShiftX, floorC.dy + 1.0 * s);
+      final pulse = 0.94 + math.sin(timeSeconds * 2.1) * 0.06;
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: poolCenter,
+          width: iso.tileWidth * 1.45 * pulse,
+          height: iso.tileHeight * 1.15 * pulse,
+        ),
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              const Color(0xFFFFE599).withValues(alpha: 0.22),
+              const Color(0xFFFFCA68).withValues(alpha: 0.08),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.55, 1.0],
+          ).createShader(
+            Rect.fromCenter(
+              center: poolCenter,
+              width: iso.tileWidth * 1.45 * pulse,
+              height: iso.tileHeight * 1.15 * pulse,
+            ),
+          ),
+      );
+    }
+
+    final sprite = spriteOverride ?? ItemSpriteRegistry.instance.get('pendant_glow_lamp');
+    final dimFilter = !isLit
+        ? ColorFilter.mode(
+            CozyPalette.lavenderNight.withValues(alpha: 0.24),
+            BlendMode.srcATop,
+          )
+        : null;
+
+    // Brass ceiling canopy disc anchored above the lamp
+    canvas.drawOval(
+      Rect.fromCenter(center: canopy.translate(0, 1.2 * s), width: 13.0 * s, height: 5.5 * s),
+      Paint()..color = CozyPalette.shadowSoft,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: canopy, width: 12.0 * s, height: 5.0 * s),
+      Paint()
+        ..shader = LinearGradient(
+          colors: [const Color(0xFFE8CA8A), const Color(0xFFB5894A)],
+        ).createShader(Rect.fromCenter(center: canopy, width: 12.0 * s, height: 5.0 * s)),
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: canopy, width: 12.0 * s, height: 5.0 * s),
+      CozyPalette.outlinePaint(strokeWidth: 0.9 * s, alpha: 0.55),
+    );
+
+    canvas.save();
+    canvas.translate(canopy.dx, canopy.dy);
+    canvas.rotate(swayAngle);
+
+    // Dynamic woven cord from canopy down to pendant top
+    final cordPaint = Paint()
+      ..color = const Color(0xFF7B5A3C).withValues(alpha: 0.78)
+      ..strokeWidth = 1.6 * s
+      ..strokeCap = StrokeCap.round;
+
+    final double localBulbY;
+    if (sprite != null) {
+      final targetW = iso.tileWidth * 0.90;
+      final aspect = sprite.width > 0 ? sprite.height / sprite.width : 1.0;
+      final targetH = targetW * aspect;
+      final dst = Rect.fromLTWH(
+        -targetW * 0.5,
+        dropLen - targetH * 0.76,
+        targetW,
+        targetH,
+      );
+      canvas.drawLine(Offset.zero, Offset(0, dst.top + 3.0 * s), cordPaint);
+      localBulbY = dst.bottom - targetH * 0.12;
+      if (isLit) {
+        final glow = 0.88 + math.sin(timeSeconds * 2.1) * 0.08;
+        canvas.drawCircle(
+          Offset(0, localBulbY),
+          17.5 * s,
+          Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.30 * glow),
+        );
+      }
+      _drawSpriteImage(
+        canvas,
+        sprite,
+        dst,
+        flipX: rotationQuarterTurns % 2 == 1,
+        flipAxisX: 0.0,
+        colorFilter: dimFilter,
+      );
+    } else {
+      final outline = CozyPalette.outlinePaint(strokeWidth: 1.15 * s, alpha: 0.5);
+      localBulbY = dropLen;
+      canvas.drawLine(Offset.zero, Offset(0, localBulbY - 7 * s), cordPaint);
+      if (isLit) {
+        canvas.drawCircle(
+          Offset(0, localBulbY),
+          16 * s,
+          Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.28),
+        );
+      }
+      final shadeColor = isLit ? primary : CozyPalette.darken(const Color(0xFFEAE1D5), 0.14);
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(0, localBulbY), width: 18 * s, height: 15 * s),
+        Paint()..color = shadeColor,
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(0, localBulbY), width: 18 * s, height: 15 * s),
+        outline,
+      );
+    }
+    canvas.restore();
+
+    if (!isLit) return null;
+    // Transform local (0, localBulbY) into world coordinates matching rotate(swayAngle)
+    final worldBulb = Offset(
+      canopy.dx - math.sin(swayAngle) * localBulbY,
+      canopy.dy + math.cos(swayAngle) * localBulbY,
+    );
+    return LampAnchor(
+      position: worldBulb,
+      radius: iso.tileWidth * 2.6,
+      color: const Color(0xFFFFCF76),
+      strength: 0.95,
+    );
   }
 
   static void _drawSpriteImage(
@@ -329,6 +641,8 @@ abstract final class FurniturePainter {
     required bool hasLaptopOverlay,
     required bool isLit,
     required bool isWatered,
+    required double surfaceElevationPx,
+    required Offset shadowOffset,
   }) {
     final flipX = rotationQuarterTurns % 2 == 1;
     final isLamp = emitsWarmLight ||
@@ -342,8 +656,7 @@ abstract final class FurniturePainter {
           )
         : null;
 
-    // 1. Flat rugs & play mats: sprites are already drawn at 2:1 isometric angle
-    // inside square canvases, so preserve aspect ratio while fitting floor span.
+    // 1. Flat rugs & play mats: preserve 2:1 isometric aspect inside square canvases.
     if (iconKey == 'rug' || iconKey == 'play_mat') {
       final span = w + h;
       final factor = iconKey == 'rug' ? 0.72 : 0.64;
@@ -420,51 +733,13 @@ abstract final class FurniturePainter {
       return null;
     }
 
-    // 3. Ceiling-hung pendant lamp gently swaying in the breeze.
-    if (itemId == 'pendant_glow_lamp') {
-      final sway = math.sin(timeSeconds * 1.4) * 1.8 * s;
-      final targetW = iso.tileWidth * 0.92;
-      final bottomCenter = Offset(center.dx + sway, center.dy - 26 * s);
-      final dst = _bottomAnchoredRect(sprite, targetW, bottomCenter);
-      final bulbCenter = Offset(dst.center.dx, dst.bottom - dst.height * 0.14);
-
-      if (dst.top > center.dy - 88 * s) {
-        canvas.drawLine(
-          Offset(center.dx, center.dy - 88 * s),
-          Offset(dst.center.dx, dst.top + 4 * s),
-          CozyPalette.outlinePaint(strokeWidth: 1.4 * s, alpha: 0.45),
-        );
-      }
-      if (isLit) {
-        final glow = 0.88 + math.sin(timeSeconds * 2.1) * 0.08;
-        canvas.drawCircle(
-          bulbCenter,
-          17 * s,
-          Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.28 * glow),
-        );
-      }
-      _drawSpriteImage(
-        canvas,
-        sprite,
-        dst,
-        flipX: flipX,
-        flipAxisX: bottomCenter.dx,
-        colorFilter: dimFilter,
-      );
-      if (!isLit) return null;
-      return LampAnchor(
-        position: bulbCenter,
-        radius: iso.tileWidth * 2.6,
-        color: CozyPalette.warmAmber,
-        strength: 0.95,
-      );
-    }
-
-    // 4. Upright furniture, plants & appliances.
+    // 3. Upright furniture, plants, tabletop lamps & appliances using category scale tiers.
     final maxDim = math.max(w, h);
     final minDim = math.min(w, h);
     final double targetW;
-    if (maxDim >= 2 && minDim >= 2) {
+    if (isSmallSurfaceItem(itemId)) {
+      targetW = iso.tileWidth * 0.56;
+    } else if (maxDim >= 2 && minDim >= 2) {
       targetW = iso.tileWidth * 1.95;
     } else if (maxDim >= 2) {
       targetW = iso.tileWidth * 1.55;
@@ -481,7 +756,10 @@ abstract final class FurniturePainter {
         final deskAnchor = Offset(center.dx, center.dy + iso.tileHeight * 0.18);
         canvas.drawOval(
           Rect.fromCenter(
-            center: Offset(center.dx, center.dy + iso.tileHeight * 0.06),
+            center: Offset(
+              center.dx + shadowOffset.dx,
+              center.dy + iso.tileHeight * 0.05 + shadowOffset.dy,
+            ),
             width: iso.tileWidth * 0.82,
             height: iso.tileHeight * 0.62,
           ),
@@ -507,17 +785,34 @@ abstract final class FurniturePainter {
       }
     }
 
-    // Soft isometric elliptical contact shadow hugging the floor center.
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(center.dx, center.dy + iso.tileHeight * 0.05),
-        width: targetW * 0.72,
-        height: iso.tileHeight * (0.48 + (maxDim - 1) * 0.32),
-      ),
-      Paint()..color = CozyPalette.shadowSoft,
-    );
+    // Contact shadow: tight micro-shadow when elevated on tabletop, directional grounded shadow on floor.
+    if (surfaceElevationPx > 0.0) {
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(center.dx, center.dy - surfaceElevationPx + 3.0 * s),
+          width: targetW * 0.72,
+          height: iso.tileHeight * 0.28,
+        ),
+        Paint()..color = CozyPalette.cocoaInk.withValues(alpha: 0.16),
+      );
+    } else {
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(
+            center.dx + shadowOffset.dx,
+            center.dy + iso.tileHeight * 0.05 + shadowOffset.dy,
+          ),
+          width: targetW * 0.72,
+          height: iso.tileHeight * (0.48 + (maxDim - 1) * 0.32),
+        ),
+        Paint()..color = CozyPalette.shadowSoft,
+      );
+    }
 
-    final bottomAnchor = Offset(center.dx, center.dy + iso.tileHeight * 0.18);
+    final bottomAnchor = Offset(
+      center.dx,
+      center.dy + iso.tileHeight * 0.18 - surfaceElevationPx,
+    );
     final dst = _bottomAnchoredRect(sprite, targetW, bottomAnchor);
 
     // Subtle warm halo behind lit lamps before drawing sprite.
@@ -530,8 +825,8 @@ abstract final class FurniturePainter {
       final glow = 0.88 + math.sin(timeSeconds * 2.1) * 0.08;
       canvas.drawCircle(
         lampShadeCenter,
-        (iconKey == 'floor_lamp' ? 19 : 15) * s,
-        Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.28 * glow),
+        (iconKey == 'floor_lamp' ? 19 : 13.5) * s,
+        Paint()..color = _lampTintFor(itemId).withValues(alpha: 0.28 * glow),
       );
     }
 
@@ -549,9 +844,9 @@ abstract final class FurniturePainter {
       anchor = LampAnchor(
         position: lampShadeCenter ??
             Offset(dst.center.dx, dst.top + dst.height * 0.28),
-        radius: iso.tileWidth * (iconKey == 'floor_lamp' ? 2.7 : 2.25),
-        color: CozyPalette.warmAmber,
-        strength: iconKey == 'floor_lamp' ? 1.0 : 0.9,
+        radius: iso.tileWidth * (iconKey == 'floor_lamp' && !isSmallSurfaceItem(itemId) ? 2.7 : 2.15),
+        color: _lampTintFor(itemId),
+        strength: iconKey == 'floor_lamp' && !isSmallSurfaceItem(itemId) ? 1.0 : 0.88,
       );
     } else if (iconKey == 'stove') {
       ParticleSystem.paintSteam(
@@ -598,7 +893,7 @@ abstract final class FurniturePainter {
       ParticleSystem.paintSteam(
         canvas,
         Offset(dst.center.dx, dst.top + dst.height * 0.16),
-        s * 0.48,
+        s * 0.46,
         timeSeconds,
         count: 2,
       );
@@ -610,10 +905,26 @@ abstract final class FurniturePainter {
         Offset(dst.center.dx, dst.top + dst.height * 0.36),
         s,
         timeSeconds,
+        plantBounds: dst,
       );
     }
 
     return anchor;
+  }
+
+  static Color _lampTintFor(String itemId) {
+    switch (itemId) {
+      case 'table_lamp_peach':
+        return const Color(0xFFFFC7A2);
+      case 'nursery_cloud_lamp':
+        return const Color(0xFFFFE8B5);
+      case 'bedside_amber_lamp':
+        return const Color(0xFFFFC478);
+      case 'laundry_glow_lamp':
+        return const Color(0xFFFFE0B2);
+      default:
+        return CozyPalette.warmAmber;
+    }
   }
 
   /// Standalone helper so Robo-Walis can patrol gently across open floor tiles.
@@ -627,6 +938,14 @@ abstract final class FurniturePainter {
     ui.Image? spriteOverride,
   }) {
     final s = tileW / 54.0;
+    // Gentle patrolling clean-floor sparkle wake
+    final wakeAlpha = (0.32 + math.sin(timeSeconds * 4.2) * 0.18).clamp(0.15, 0.55);
+    ParticleSystem.paintSparkle(
+      canvas,
+      Offset(center.dx - 11 * s, center.dy + 3 * s),
+      2.6 * s,
+      CozyPalette.mint.withValues(alpha: wakeAlpha),
+    );
     final sprite = spriteOverride ?? ItemSpriteRegistry.instance.get('robo_walis');
     if (sprite != null) {
       final bob = math.sin(timeSeconds * 7.5) * 0.9 * s;
@@ -1928,33 +2247,42 @@ abstract final class FurniturePainter {
     Canvas canvas,
     Offset center,
     double s,
-    double timeSeconds,
-  ) {
-    // Sparkling little hydrated water droplets & fresh leaf twinkle
-    for (var i = 0; i < 3; i++) {
-      final angle = i * 2.1 + math.sin(timeSeconds * 2.0 + i) * 0.25;
-      final bob = math.sin(timeSeconds * 3.4 + i * 1.7) * 2.0 * s;
+    double timeSeconds, {
+    Rect? plantBounds,
+  }) {
+    final rx = plantBounds != null ? plantBounds.width * 0.36 : 12.0 * s;
+    final ry = plantBounds != null ? plantBounds.height * 0.24 : 6.0 * s;
+    final anchorC = plantBounds != null
+        ? Offset(plantBounds.center.dx, plantBounds.top + plantBounds.height * 0.34)
+        : Offset(center.dx, center.dy - 4 * s);
+
+    // Dewdrops gently hugging the plant contour
+    for (var i = 0; i < 4; i++) {
+      final angle = -math.pi * 0.85 + i * 0.72 + math.sin(timeSeconds * 1.8 + i) * 0.14;
+      final bob = math.sin(timeSeconds * 3.0 + i * 1.5) * 1.5 * s;
+      final twinkle = (0.68 + math.sin(timeSeconds * 3.8 + i * 2.1) * 0.28).clamp(0.4, 0.98);
       final p = Offset(
-        center.dx + math.cos(angle) * 11.5 * s,
-        center.dy - 4 * s + math.sin(angle) * 5.0 * s + bob,
+        anchorC.dx + math.cos(angle) * rx,
+        anchorC.dy + math.sin(angle) * ry + bob,
       );
-      final drop = Path()
-        ..moveTo(p.dx, p.dy - 3.6 * s)
-        ..quadraticBezierTo(p.dx + 2.8 * s, p.dy + 0.6 * s, p.dx, p.dy + 2.2 * s)
-        ..quadraticBezierTo(p.dx - 2.8 * s, p.dy + 0.6 * s, p.dx, p.dy - 3.6 * s)
-        ..close();
-      canvas.drawPath(drop, Paint()..color = CozyPalette.skyBlue.withValues(alpha: 0.9));
-      canvas.drawCircle(
-        Offset(p.dx - 0.7 * s, p.dy - 0.4 * s),
-        0.75 * s,
-        Paint()..color = Colors.white.withValues(alpha: 0.9),
+      ParticleSystem.paintWaterDropletIcon(
+        canvas,
+        p,
+        (5.6 + (i.isEven ? 1.2 : 0.0)) * s,
+        alpha: twinkle,
       );
     }
     ParticleSystem.paintSparkle(
       canvas,
-      Offset(center.dx + 8 * s, center.dy - 11 * s),
-      (3.0 + math.sin(timeSeconds * 4.0) * 1.0) * s,
+      Offset(anchorC.dx + rx * 0.65, anchorC.dy - ry * 0.95),
+      (3.0 + math.sin(timeSeconds * 4.2) * 1.1) * s,
       CozyPalette.mint.withValues(alpha: 0.92),
+    );
+    ParticleSystem.paintSparkle(
+      canvas,
+      Offset(anchorC.dx - rx * 0.55, anchorC.dy - ry * 0.4),
+      (2.4 + math.cos(timeSeconds * 3.7) * 0.9) * s,
+      CozyPalette.capizGlow.withValues(alpha: 0.88),
     );
   }
 

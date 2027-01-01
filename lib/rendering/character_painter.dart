@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
+import 'package:tahanan_cozy_mom/rendering/particle_system.dart';
 
 /// Animated pose states for Mom (Maya) and Husband (Paolo).
 enum CharacterPose {
@@ -15,6 +16,13 @@ enum CharacterPose {
   laundry,
   carryingBayong,
   waving,
+  washingDishes,
+  tidyingToys,
+  sippingKape,
+  foldingLaundry,
+  carryingMilo,
+  huggingMilo,
+  readingBook,
 }
 
 /// Animated pose states for Toddler (Milo).
@@ -26,17 +34,51 @@ enum ToddlerPose {
   waving,
 }
 
+/// Measured speech bubble entry used by the post-`drawQueue` overlay pass.
+class SpeechBubbleSpec {
+  const SpeechBubbleSpec({
+    required this.anchor,
+    required this.text,
+    this.maxGraphemes = 26,
+    this.priority = 0,
+  });
+
+  final Offset anchor;
+  final String text;
+  final int maxGraphemes;
+  final int priority;
+}
+
 /// Expressive '90s Filipino chibi-pastel character painters for Mom (Maya),
-/// Toddler (Milo), and Husband (Paolo).
+/// Toddler (Milo), and Husband (Paolo) styled to harmonize seamlessly with the
+/// soft watercolor furniture sprites.
 abstract final class CharacterPainter {
   static const Color _skinMom = Color(0xFFF4CEB2);
   static const Color _skinToddler = Color(0xFFF8DAC3);
   static const Color _skinDad = Color(0xFFECC1A0);
-  static const Color _hairDark = Color(0xFF473028);
-  static const Color _hairSoft = Color(0xFF5D4135);
-  static const Color _hairSheen = Color(0xFF835E4C);
-  static const Color _eyeCocoa = Color(0xFF3E2720);
-  static const Color _eyeWarm = Color(0xFF6B4232);
+  static const Color _hairDark = Color(0xFF4B332A);
+  static const Color _hairSoft = Color(0xFF634538);
+  static const Color _hairSheen = Color(0xFF8C6652);
+  static const Color _eyeCocoa = Color(0xFF442C24);
+  static const Color _eyeWarm = Color(0xFF724837);
+  static const Color _outlineSepia = Color(0xFF563A2E);
+
+  static Paint _sepiaOutline(double strokeWidth, {double alpha = 0.68}) {
+    return Paint()
+      ..color = _outlineSepia.withValues(alpha: alpha)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+  }
+
+  /// Grapheme-safe truncation preventing split emoji surrogate pairs.
+  static String truncateGraphemes(String text, int maxGraphemes) {
+    final trimmed = text.trim();
+    final chars = trimmed.characters;
+    if (chars.length <= maxGraphemes) return trimmed;
+    return '${chars.take(math.max(1, maxGraphemes - 1)).toString()}…';
+  }
 
   /// True during morning (up to 8:04 AM) and evening (from 4:55 PM onward).
   /// Matches Paolo's 8:00 AM – 5:00 PM workday commute.
@@ -44,8 +86,51 @@ abstract final class CharacterPainter {
     return minuteOfDay <= 484 || minuteOfDay >= 1015;
   }
 
+  /// Non-periodic natural blink timing with occasional organic double-blinks.
+  static bool _isBlinking(double timeSeconds, double seed) {
+    const slotLen = 3.7;
+    final tAbs = timeSeconds + seed;
+    final slot = (tAbs / slotLen).floor();
+    final local = tAbs - slot * slotLen;
+    final hash = ((math.sin(slot * 12.9898 + seed * 78.233) * 43758.5453).abs()) % 1.0;
+    final hash2 = ((math.sin(slot * 39.346 + seed * 11.135) * 24634.6345).abs()) % 1.0;
+    final blinkStart = 0.6 + hash * 2.4;
+    if (local >= blinkStart && local < blinkStart + 0.12) return true;
+    // ~30% chance of a cozy double-blink
+    if (hash2 > 0.70 &&
+        local >= blinkStart + 0.22 &&
+        local < blinkStart + 0.34) {
+      return true;
+    }
+    return false;
+  }
+
+  static void _drawWatercolorHeadShade(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    Color baseSkin,
+  ) {
+    // Soft radial watercolor sheen (top-left warm light -> lower peach warmth)
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.28, -0.35),
+          radius: 1.05,
+          colors: [
+            Color.lerp(baseSkin, const Color(0xFFFFF5EA), 0.34)!,
+            baseSkin,
+            Color.lerp(baseSkin, const Color(0xFFDDA184), 0.22)!,
+          ],
+          stops: const [0.0, 0.62, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: radius)),
+    );
+  }
+
   /// Paints Mom in her customized pastel '90s daster/cardigan with expressive
-  /// chibi features, animated limbs, props, and optional speech bubble.
+  /// chibi features, synced limbs, props, mood eyes, and optional speech bubble.
   static void paintMom(
     Canvas canvas,
     Offset footCenter,
@@ -56,41 +141,58 @@ abstract final class CharacterPainter {
     CharacterPose pose = CharacterPose.idle,
     bool facingLeft = false,
     String? speechBubble,
+    bool showBubble = true,
+    double energy = 75.0,
+    bool sparkleEyes = false,
+    Offset shadowOffset = Offset.zero,
   }) {
     final s = tileW / 54.0;
-    final isWalking =
-        pose == CharacterPose.walking || pose == CharacterPose.carryingBayong;
+    final isWalking = pose == CharacterPose.walking ||
+        pose == CharacterPose.carryingBayong ||
+        pose == CharacterPose.carryingMilo;
     final isSeated = pose == CharacterPose.sittingCouchPhone ||
         pose == CharacterPose.sittingDeskBudget;
+    final isKneeling = pose == CharacterPose.tidyingToys;
+    final isSleepy = energy < 25.0 && !sparkleEyes;
     final walkPhase = timeSeconds * 8.2;
     final bob = isWalking
         ? (math.sin(walkPhase).abs() * 2.6 * s)
         : (math.sin(timeSeconds * 2.4) * 1.15 * s);
     final sway = pose == CharacterPose.sweeping
-        ? math.sin(timeSeconds * 5.2) * 0.06
+        ? math.sin(timeSeconds * 5.6) * 0.06
         : pose == CharacterPose.wateringPlants
             ? 0.09
-            : isWalking
-                ? math.sin(walkPhase) * 0.035
-                : math.sin(timeSeconds * 1.2) * 0.02;
+            : pose == CharacterPose.tidyingToys
+                ? 0.14
+                : pose == CharacterPose.washingDishes
+                    ? math.sin(timeSeconds * 3.8) * 0.03
+                    : pose == CharacterPose.huggingMilo
+                        ? math.sin(timeSeconds * 2.6) * 0.035
+                        : isWalking
+                            ? math.sin(walkPhase) * 0.035
+                            : math.sin(timeSeconds * 1.2) * 0.02;
     final outfit = CozyPalette.colorFromHex(
       outfitColorHex,
       fallback: CozyPalette.blush,
     );
-    final outline = CozyPalette.outlinePaint(strokeWidth: 1.18 * s, alpha: 0.62);
-    final seatDrop = isSeated ? 5.8 * s : 0.0;
+    final outline = _sepiaOutline(1.18 * s, alpha: 0.68);
+    final seatDrop = isSeated
+        ? 5.8 * s
+        : isKneeling
+            ? 6.4 * s
+            : 0.0;
 
     canvas.save();
     canvas.translate(footCenter.dx, footCenter.dy);
 
-    // Soft drop shadow
+    // Soft grounded shadow leaning slightly away from light source
     canvas.drawOval(
       Rect.fromCenter(
-        center: Offset(0, 1.2 * s),
-        width: (isSeated ? 25 : 22) * s,
-        height: 9 * s,
+        center: Offset(shadowOffset.dx, 1.2 * s + shadowOffset.dy),
+        width: (isSeated || isKneeling ? 26 : 23) * s,
+        height: 9.2 * s,
       ),
-      Paint()..color = CozyPalette.shadowSoft,
+      Paint()..color = CozyPalette.shadowSoft.withValues(alpha: 0.22),
     );
 
     canvas.save();
@@ -102,8 +204,7 @@ abstract final class CharacterPainter {
 
     // Legs / feet with cozy '90s house tsinelas
     final legSwing = isWalking ? math.sin(walkPhase) * 4.5 * s : 0.0;
-    if (isSeated) {
-      // Tucked knees forward
+    if (isSeated || isKneeling) {
       for (final dx in [-4.5 * s, 4.5 * s]) {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
@@ -130,47 +231,66 @@ abstract final class CharacterPainter {
         _drawSlipper(canvas, Offset(dx + 3.2 * s, -3.2 * s), s, outfit);
       }
     } else {
-      // Left & right walking/standing feet
       _drawSlipper(
         canvas,
-        Offset(-4.5 * s + legSwing, -2.0 * s - (isWalking ? math.max(0, math.cos(walkPhase)) * 1.8 * s : 0)),
+        Offset(
+          -4.5 * s + legSwing,
+          -2.0 * s - (isWalking ? math.max(0, math.cos(walkPhase)) * 1.8 * s : 0),
+        ),
         s,
         outfit,
       );
       _drawSlipper(
         canvas,
-        Offset(4.5 * s - legSwing, -2.0 * s - (isWalking ? math.max(0, -math.cos(walkPhase)) * 1.8 * s : 0)),
+        Offset(
+          4.5 * s - legSwing,
+          -2.0 * s - (isWalking ? math.max(0, -math.cos(walkPhase)) * 1.8 * s : 0),
+        ),
         s,
         outfit,
       );
     }
 
-    // Back arm (behind body when facing slightly right)
-    final armPaint = Paint()..color = CozyPalette.lighten(outfit, 0.05);
-    final backArmAngle = isWalking
-        ? -math.sin(walkPhase) * 0.48
-        : pose == CharacterPose.waving
-            ? -0.25
-            : 0.08;
+    // Back arm synced naturally to walis tambo shaft, laundry basket, dishes, Milo, etc.
+    final bodyTopY = -28.2 * s - bob;
+    final sweep = math.sin(timeSeconds * 6.0);
+    final armPaint = Paint()..color = CozyPalette.lighten(outfit, 0.04);
+    final (backShoulderX, backArmAngle, backArmLen) = switch (pose) {
+      CharacterPose.sweeping => (-4.8 * s, -0.78 + sweep * 0.22, 14.0),
+      CharacterPose.laundry => (-6.0 * s, -0.62, 13.5),
+      CharacterPose.foldingLaundry => (-6.0 * s, -0.70 + math.sin(timeSeconds * 4.2) * 0.06, 13.2),
+      CharacterPose.washingDishes => (-5.6 * s, -0.82 + math.sin(timeSeconds * 5.0) * 0.08, 13.4),
+      CharacterPose.tidyingToys => (-6.2 * s, -0.58 + math.sin(timeSeconds * 4.0) * 0.14, 13.0),
+      CharacterPose.wateringPlants => (-6.0 * s, -0.46, 12.6),
+      CharacterPose.carryingMilo || CharacterPose.huggingMilo => (-5.2 * s, -0.88, 13.0),
+      CharacterPose.readingBook => (-5.8 * s, -0.68, 12.8),
+      CharacterPose.cooking => (-6.6 * s, -0.32, 12.0),
+      CharacterPose.walking || CharacterPose.carryingBayong => (
+          -8.2 * s,
+          -math.sin(walkPhase) * 0.46,
+          12.0,
+        ),
+      CharacterPose.waving => (-8.2 * s, -0.22, 12.0),
+      _ => (-8.2 * s, 0.08, 12.0),
+    };
     canvas.save();
-    canvas.translate(-8.2 * s, -24.0 * s - bob);
+    canvas.translate(backShoulderX, -24.0 * s - bob);
     canvas.rotate(backArmAngle);
     final backArm = RRect.fromRectAndRadius(
-      Rect.fromLTWH(-2.6 * s, -1.0 * s, 5.2 * s, 12.0 * s),
+      Rect.fromLTWH(-2.6 * s, -1.0 * s, 5.2 * s, backArmLen * s),
       Radius.circular(2.6 * s),
     );
     canvas.drawRRect(backArm, armPaint);
     canvas.drawRRect(backArm, outline);
     canvas.drawCircle(
-      Offset(0, 11.2 * s),
+      Offset(0, (backArmLen - 0.8) * s),
       2.3 * s,
       Paint()..color = _skinMom,
     );
     canvas.restore();
 
-    // Cozy '90s homewear daster / pastel dress + cardigan silhouette
-    final hemY = isSeated ? -7.2 * s : -3.8 * s;
-    final bodyTopY = -28.2 * s - bob;
+    // Cozy '90s homewear daster / pastel dress + watercolor gradient highlight
+    final hemY = (isSeated || isKneeling) ? -7.2 * s : -3.8 * s;
     final dress = Path()
       ..moveTo(-7.2 * s, bodyTopY)
       ..quadraticBezierTo(
@@ -187,10 +307,23 @@ abstract final class CharacterPainter {
         bodyTopY,
       )
       ..close();
-    canvas.drawPath(dress, Paint()..color = outfit);
+    canvas.drawPath(
+      dress,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.lerp(outfit, CozyPalette.cream, 0.24)!,
+            outfit,
+            CozyPalette.darken(outfit, 0.08),
+          ],
+          stops: const [0.0, 0.56, 1.0],
+        ).createShader(dress.getBounds()),
+    );
     canvas.drawPath(dress, outline);
 
-    // Subtle scalloped hem lace trim & dainty floral dots
+    // Subtle scalloped hem lace trim
     final lacePaint = Paint()..color = CozyPalette.cream.withValues(alpha: 0.85);
     for (var i = -2; i <= 2; i++) {
       canvas.drawCircle(
@@ -199,8 +332,7 @@ abstract final class CharacterPainter {
         lacePaint,
       );
     }
-    if (pose == CharacterPose.cooking) {
-      // Crisp scalloped cream kitchen apron
+    if (pose == CharacterPose.cooking || pose == CharacterPose.washingDishes) {
       final apron = Path()
         ..moveTo(-5.8 * s, bodyTopY + 1.5 * s)
         ..lineTo(-7.8 * s, hemY - 1.5 * s)
@@ -209,16 +341,16 @@ abstract final class CharacterPainter {
         ..close();
       canvas.drawPath(apron, Paint()..color = CozyPalette.cream);
       canvas.drawPath(apron, outline);
-      // Apron pocket heart
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromCenter(center: Offset(0, hemY - 8 * s), width: 6.2 * s, height: 4.5 * s),
           Radius.circular(1.5 * s),
         ),
-        Paint()..color = CozyPalette.butterYellow,
+        Paint()..color = pose == CharacterPose.washingDishes
+            ? CozyPalette.skyBlue.withValues(alpha: 0.85)
+            : CozyPalette.butterYellow,
       );
     } else {
-      // Cream inner shirt stripe + cardigan buttons
       final inner = Path()
         ..moveTo(-3.2 * s, bodyTopY)
         ..lineTo(-4.0 * s, hemY - 1.4 * s)
@@ -241,7 +373,7 @@ abstract final class CharacterPainter {
       0.1,
       math.pi - 0.2,
       false,
-      CozyPalette.outlinePaint(strokeWidth: 1.2 * s, alpha: 0.5),
+      _sepiaOutline(1.2 * s, alpha: 0.52),
     );
 
     // Front arm & pose-specific props!
@@ -259,7 +391,7 @@ abstract final class CharacterPainter {
       walkPhase: walkPhase,
     );
 
-    // Hair bun + terracotta ribbon bow behind head
+    // Hair bun + satin sheen behind head
     final headCenter = Offset(0, -37.5 * s - bob);
     canvas.drawCircle(
       Offset(-2.2 * s, headCenter.dy - 10.2 * s),
@@ -271,7 +403,6 @@ abstract final class CharacterPainter {
       6.6 * s,
       outline,
     );
-    // Satin highlight on bun
     canvas.drawArc(
       Rect.fromCenter(
         center: Offset(-2.4 * s, headCenter.dy - 11.4 * s),
@@ -294,8 +425,8 @@ abstract final class CharacterPainter {
       Paint()..color = CozyPalette.darken(_skinMom, 0.04),
     );
 
-    // Chibi head
-    canvas.drawCircle(headCenter, 11.2 * s, Paint()..color = _skinMom);
+    // Chibi head with watercolor warmth shading
+    _drawWatercolorHeadShade(canvas, headCenter, 11.2 * s, _skinMom);
     canvas.drawCircle(headCenter, 11.2 * s, outline);
 
     // Layered framing hair + wispy bangs
@@ -345,9 +476,11 @@ abstract final class CharacterPainter {
     );
     canvas.drawCircle(bowC, 1.45 * s, Paint()..color = CozyPalette.peach);
 
-    // Expressive glossy anime-chibi eyes, cheeks, and smile
-    final happyClose = pose == CharacterPose.waving || pose == CharacterPose.cooking;
-    final blink = ((timeSeconds + 0.7) % 4.1) < 0.13;
+    // Expressive eyes with non-periodic double blinks + mood brows
+    final happyClose = pose == CharacterPose.waving ||
+        pose == CharacterPose.cooking ||
+        pose == CharacterPose.huggingMilo;
+    final blink = _isBlinking(timeSeconds, 0.7);
     _drawExpressiveFace(
       canvas,
       headCenter: headCenter,
@@ -359,15 +492,28 @@ abstract final class CharacterPainter {
       hasLashes: true,
       blink: blink,
       happySquint: happyClose && ((timeSeconds * 0.5) % 3.2 < 0.55),
-      smileWidth: pose == CharacterPose.waving ? 5.2 : 4.2,
-      openSmile: pose == CharacterPose.waving,
+      sleepy: isSleepy,
+      sparkleEyes: sparkleEyes || pose == CharacterPose.sippingKape,
+      smileWidth: pose == CharacterPose.waving ? 5.2 : (isSleepy ? 3.4 : 4.2),
+      openSmile: pose == CharacterPose.waving || pose == CharacterPose.huggingMilo,
     );
+
+    // Floating rose heart during huggingMilo!
+    if (pose == CharacterPose.huggingMilo) {
+      final hp = (timeSeconds * 0.85) % 1.0;
+      ParticleSystem.paintHeart(
+        canvas,
+        Offset(10.5 * s, headCenter.dy - 12.0 * s - hp * 10.0 * s),
+        5.5 * s,
+        CozyPalette.roseHeart.withValues(alpha: (1.0 - hp * 0.6).clamp(0.2, 0.95)),
+      );
+    }
 
     canvas.restore(); // undo facing/seat/sway
 
-    // Un-mirrored crisp speech bubble above Mom
-    if (speechBubble != null && speechBubble.trim().isNotEmpty) {
-      _drawSpeechBubble(
+    // Un-mirrored crisp speech bubble above Mom when inline rendering is enabled
+    if (showBubble && speechBubble != null && speechBubble.trim().isNotEmpty) {
+      drawSpeechBubble(
         canvas,
         speechBubble.trim(),
         Offset(0, -61.5 * s - bob + seatDrop),
@@ -414,8 +560,7 @@ abstract final class CharacterPainter {
       case CharacterPose.waving:
         final wave = math.sin(timeSeconds * 11.0) * 0.34;
         drawArmTo(-2.35 + wave, len: 12.8);
-        // Cute wave motion lines
-        final lp = CozyPalette.outlinePaint(strokeWidth: 1.0 * s, alpha: 0.55);
+        final lp = _sepiaOutline(1.0 * s, alpha: 0.55);
         canvas.drawArc(
           Rect.fromCenter(center: Offset(15.5 * s, bodyTopY - 6.5 * s), width: 10 * s, height: 10 * s),
           -1.1,
@@ -426,7 +571,6 @@ abstract final class CharacterPainter {
 
       case CharacterPose.sittingCouchPhone:
         drawArmTo(-0.72, len: 11.0);
-        // Glowing pastel smartphone + thumb tap animation
         final phoneC = Offset(11.5 * s, bodyTopY + 9.2 * s);
         final tap = math.sin(timeSeconds * 6.5) * 0.8 * s;
         canvas.save();
@@ -443,7 +587,6 @@ abstract final class CharacterPainter {
           Radius.circular(1.0 * s),
         );
         canvas.drawRRect(screenRect, Paint()..color = const Color(0xFFFFF8DF));
-        // Diagonal glossy screen glint
         canvas.drawLine(
           Offset(-1.5 * s, -2.5 * s),
           Offset(1.4 * s, 1.5 * s),
@@ -451,13 +594,11 @@ abstract final class CharacterPainter {
             ..color = Colors.white.withValues(alpha: 0.9)
             ..strokeWidth = 1.1 * s,
         );
-        // Tiny screen glow halo
         canvas.drawCircle(
           Offset.zero,
           7.0 * s,
           Paint()..color = const Color(0xFFFFF3C6).withValues(alpha: 0.28),
         );
-        // Animated tapping thumb
         canvas.drawCircle(
           Offset(-1.2 * s, 1.2 * s + tap),
           1.7 * s,
@@ -468,20 +609,17 @@ abstract final class CharacterPainter {
       case CharacterPose.sittingDeskBudget:
         final scribble = math.sin(timeSeconds * 9.0) * 1.4 * s;
         drawArmTo(-0.55 + scribble * 0.04, len: 11.2);
-        // Pastel ledger notepad + moving wooden pencil
         final pad = RRect.fromRectAndRadius(
           Rect.fromCenter(center: Offset(11.8 * s, bodyTopY + 12.2 * s), width: 10.5 * s, height: 7.4 * s),
           Radius.circular(1.4 * s),
         );
         canvas.drawRRect(pad, Paint()..color = CozyPalette.cream);
         canvas.drawRRect(pad, outline);
-        // Tiny ledger ink lines
         final lineP = Paint()
           ..color = CozyPalette.sage
           ..strokeWidth = 0.9 * s;
         canvas.drawLine(Offset(8.5 * s, bodyTopY + 10.5 * s), Offset(14.5 * s, bodyTopY + 10.5 * s), lineP);
         canvas.drawLine(Offset(8.5 * s, bodyTopY + 12.6 * s), Offset(13.2 * s, bodyTopY + 12.6 * s), lineP);
-        // Pencil writing
         canvas.drawLine(
           Offset(12.2 * s + scribble, bodyTopY + 11.6 * s),
           Offset(16.2 * s + scribble, bodyTopY + 5.8 * s),
@@ -495,7 +633,6 @@ abstract final class CharacterPainter {
         final stirX = math.cos(timeSeconds * 5.6) * 2.2 * s;
         final stirY = math.sin(timeSeconds * 5.6) * 1.2 * s;
         drawArmTo(-0.58 + stirX * 0.06, len: 11.6);
-        // Wooden Filipino sandok stirring gracefully
         canvas.drawLine(
           Offset(12.2 * s + stirX, bodyTopY + 8.5 * s + stirY),
           Offset(18.0 * s + stirX * 0.4, bodyTopY + 18.0 * s + stirY),
@@ -513,15 +650,94 @@ abstract final class CharacterPainter {
           Paint()..color = CozyPalette.darken(CozyPalette.honeyWood, 0.14),
         );
 
+      case CharacterPose.washingDishes:
+        final scrub = math.sin(timeSeconds * 6.4) * 1.8 * s;
+        final plateBob = math.sin(timeSeconds * 3.8) * 1.4 * s;
+        drawArmTo(-0.76 + scrub * 0.03, len: 11.5);
+        // Bobbing ceramic plate held in front + golden soapy sponge
+        final plateC = Offset(6.8 * s, bodyTopY + 10.6 * s + plateBob);
+        canvas.save();
+        canvas.translate(plateC.dx, plateC.dy);
+        canvas.rotate(-0.18 + scrub * 0.02);
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset.zero, width: 12.2 * s, height: 10.0 * s),
+          Paint()..color = CozyPalette.cream,
+        );
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset.zero, width: 12.2 * s, height: 10.0 * s),
+          outline,
+        );
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset.zero, width: 8.2 * s, height: 6.4 * s),
+          _sepiaOutline(0.8 * s, alpha: 0.35),
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset(2.0 * s + scrub, -0.8 * s), width: 5.2 * s, height: 3.6 * s),
+            Radius.circular(1.2 * s),
+          ),
+          Paint()..color = CozyPalette.butterYellow,
+        );
+        canvas.restore();
+        ParticleSystem.paintSoapBubbles(
+          canvas,
+          Offset(plateC.dx + 2 * s, plateC.dy - 6.5 * s),
+          s * 0.56,
+          timeSeconds,
+          count: 4,
+        );
+
+      case CharacterPose.tidyingToys:
+        final reach = math.sin(timeSeconds * 4.5) * 1.8 * s;
+        drawArmTo(-0.42 + reach * 0.05, len: 12.2);
+        // Colorful wooden toy block Mom is tidying up!
+        _drawBlock(
+          canvas,
+          Offset(11.6 * s, bodyTopY + 16.5 * s + reach * 0.5),
+          5.8 * s,
+          CozyPalette.goldStar,
+          outline,
+        );
+        _drawBlock(
+          canvas,
+          Offset(16.6 * s, bodyTopY + 19.2 * s),
+          5.0 * s,
+          CozyPalette.skyBlue,
+          outline,
+        );
+
+      case CharacterPose.sippingKape:
+        // Raise mug gently toward lips every ~6s with curling steam wisps
+        final cycle = timeSeconds % 6.0;
+        final lift = cycle < 1.3
+            ? (cycle / 1.3)
+            : cycle < 2.6
+                ? 1.0
+                : cycle < 3.9
+                    ? 1.0 - ((cycle - 2.6) / 1.3)
+                    : 0.0;
+        final smoothLift = lift * lift * (3.0 - 2.0 * lift);
+        drawArmTo(-0.18 - smoothLift * 1.08, len: 11.4);
+        final mugPos = Offset(
+          10.6 * s - smoothLift * 5.4 * s,
+          bodyTopY + 10.6 * s - smoothLift * 13.8 * s,
+        );
+        _drawCoffeeMug(canvas, mugPos, s, outline);
+        ParticleSystem.paintSteam(
+          canvas,
+          Offset(mugPos.dx, mugPos.dy - 4.2 * s),
+          s * 0.44,
+          timeSeconds,
+          count: 2,
+        );
+
       case CharacterPose.wateringPlants:
         final tilt = math.sin(timeSeconds * 4.2) * 0.08;
         drawArmTo(-0.88 + tilt, len: 11.5);
-        // Cute mint watering can tilted downward
         final canPos = Offset(15.0 * s, bodyTopY + 8.2 * s);
         canvas.save();
         canvas.translate(canPos.dx, canPos.dy);
         canvas.rotate(0.42 + tilt);
-        // Spout
         canvas.drawLine(
           Offset(3.5 * s, -0.5 * s),
           Offset(11.0 * s, -5.2 * s),
@@ -530,14 +746,12 @@ abstract final class CharacterPainter {
             ..strokeWidth = 2.5 * s
             ..strokeCap = StrokeCap.round,
         );
-        // Body
         final body = RRect.fromRectAndRadius(
           Rect.fromCenter(center: Offset.zero, width: 9.2 * s, height: 8.2 * s),
           Radius.circular(2.6 * s),
         );
         canvas.drawRRect(body, Paint()..color = CozyPalette.mint);
         canvas.drawRRect(body, outline);
-        // Top handle
         canvas.drawArc(
           Rect.fromCenter(center: Offset(-1.5 * s, -3.5 * s), width: 7.5 * s, height: 6.5 * s),
           math.pi,
@@ -546,7 +760,6 @@ abstract final class CharacterPainter {
           outline,
         );
         canvas.restore();
-        // Animated arcing sky-blue water droplets!
         for (var i = 0; i < 5; i++) {
           final p = ((timeSeconds * 2.2) + i * 0.2) % 1.0;
           final dx = 23.0 * s + p * 11.5 * s;
@@ -559,13 +772,11 @@ abstract final class CharacterPainter {
         }
 
       case CharacterPose.sweeping:
+        drawArmTo(-0.35 + math.sin(timeSeconds * 6.0) * 0.28, len: 11.8);
         final sweep = math.sin(timeSeconds * 6.0);
-        drawArmTo(-0.35 + sweep * 0.28, len: 11.8);
-        // Nostalgic Filipino walis tambo (bamboo stick + fanned golden grass bristles!)
         canvas.save();
         canvas.translate(10.5 * s + sweep * 2.5 * s, bodyTopY + 8.5 * s);
         canvas.rotate(-0.32 + sweep * 0.22);
-        // Handle
         canvas.drawLine(
           Offset(0, -10.5 * s),
           Offset(0, 14.5 * s),
@@ -574,7 +785,6 @@ abstract final class CharacterPainter {
             ..strokeWidth = 2.4 * s
             ..strokeCap = StrokeCap.round,
         );
-        // Classic woven red-amber binding collar
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromCenter(center: Offset(0, 13.5 * s), width: 6.2 * s, height: 3.4 * s),
@@ -582,7 +792,6 @@ abstract final class CharacterPainter {
           ),
           Paint()..color = CozyPalette.terracotta,
         );
-        // Fanned walis tambo bristles
         final fan = Path()
           ..moveTo(-2.8 * s, 15.0 * s)
           ..lineTo(-9.0 * s, 25.0 * s)
@@ -592,7 +801,6 @@ abstract final class CharacterPainter {
         canvas.drawPath(fan, Paint()..color = CozyPalette.warmAmber);
         canvas.drawPath(fan, outline);
         canvas.restore();
-        // Cute dust puff
         final puff = (timeSeconds * 2.4) % 1.0;
         canvas.drawCircle(
           Offset(19.0 * s + sweep * 3.0 * s, -2.5 * s - puff * 4.0 * s),
@@ -601,76 +809,203 @@ abstract final class CharacterPainter {
         );
 
       case CharacterPose.laundry:
-        final fold = math.sin(timeSeconds * 4.8) * 1.6 * s;
-        drawArmTo(-0.48, len: 11.4);
-        // Pastel woven laundry basket overflowing with soft folded towels
-        final bx = 7.8 * s;
-        final by = bodyTopY + 13.5 * s;
-        // Folded towel stack peeking out
+        final fold = math.sin(timeSeconds * 4.8) * 1.4 * s;
+        drawArmTo(-0.56, len: 11.4);
+        _drawLaundryBasket(canvas, Offset(4.5 * s, bodyTopY + 13.2 * s), fold, s, outline);
+
+      case CharacterPose.foldingLaundry:
+        final fold = math.sin(timeSeconds * 4.2) * 1.5 * s;
+        drawArmTo(-0.68, len: 11.2);
+        // Two-handed pastel towel stack held out front!
+        final stackC = Offset(2.8 * s, bodyTopY + 10.5 * s + fold * 0.35);
         canvas.drawRRect(
           RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(bx - 1.5 * s, by - 5.2 * s + fold * 0.3), width: 10.5 * s, height: 4.5 * s),
+            Rect.fromCenter(center: stackC + Offset(0, 3.6 * s), width: 14.5 * s, height: 4.8 * s),
             Radius.circular(2.0 * s),
           ),
           Paint()..color = CozyPalette.skyBlue,
         );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
-            Rect.fromCenter(center: Offset(bx + 1.2 * s, by - 8.2 * s + fold * 0.5), width: 9.2 * s, height: 4.0 * s),
+            Rect.fromCenter(center: stackC + Offset(0, 3.6 * s), width: 14.5 * s, height: 4.8 * s),
+            Radius.circular(2.0 * s),
+          ),
+          outline,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: stackC + Offset(0.5 * s, -0.8 * s), width: 13.4 * s, height: 4.6 * s),
             Radius.circular(2.0 * s),
           ),
           Paint()..color = CozyPalette.peach,
         );
-        final basket = Path()
-          ..moveTo(bx - 7.8 * s, by - 4.0 * s)
-          ..lineTo(bx + 7.8 * s, by - 4.0 * s)
-          ..lineTo(bx + 6.0 * s, by + 5.8 * s)
-          ..lineTo(bx - 6.0 * s, by + 5.8 * s)
-          ..close();
-        canvas.drawPath(basket, Paint()..color = const Color(0xFFE7D0B5));
-        canvas.drawPath(basket, outline);
-        // Basket weave stripes
-        final weaveP = CozyPalette.outlinePaint(strokeWidth: 0.75 * s, alpha: 0.38);
-        canvas.drawLine(Offset(bx - 7.0 * s, by - 0.5 * s), Offset(bx + 7.0 * s, by - 0.5 * s), weaveP);
-        canvas.drawLine(Offset(bx - 6.4 * s, by + 2.6 * s), Offset(bx + 6.4 * s, by + 2.6 * s), weaveP);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: stackC + Offset(0.5 * s, -0.8 * s), width: 13.4 * s, height: 4.6 * s),
+            Radius.circular(2.0 * s),
+          ),
+          outline,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: stackC + Offset(-0.4 * s, -5.0 * s + fold * 0.25), width: 12.2 * s, height: 4.2 * s),
+            Radius.circular(1.8 * s),
+          ),
+          Paint()..color = CozyPalette.cream,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: stackC + Offset(-0.4 * s, -5.0 * s + fold * 0.25), width: 12.2 * s, height: 4.2 * s),
+            Radius.circular(1.8 * s),
+          ),
+          outline,
+        );
+
+      case CharacterPose.carryingMilo:
+      case CharacterPose.huggingMilo:
+        final cuddle = math.sin(timeSeconds * 3.0) * 0.9 * s;
+        // Tiny smiling chibi Milo cradled warmly in Mom's arms!
+        final miloC = Offset(5.4 * s, bodyTopY + 7.2 * s + cuddle);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset(miloC.dx, miloC.dy + 6.5 * s), width: 9.8 * s, height: 8.6 * s),
+            Radius.circular(3.5 * s),
+          ),
+          Paint()..color = CozyPalette.skyBlue,
+        );
+        _drawWatercolorHeadShade(canvas, miloC, 6.2 * s, _skinToddler);
+        canvas.drawCircle(miloC, 6.2 * s, outline);
+        canvas.drawArc(
+          Rect.fromCenter(center: Offset(miloC.dx, miloC.dy - 1.2 * s), width: 12.2 * s, height: 10.2 * s),
+          math.pi * 0.92,
+          math.pi * 1.16,
+          true,
+          Paint()..color = _hairSoft,
+        );
+        canvas.drawCircle(Offset(miloC.dx - 1.8 * s, miloC.dy + 0.8 * s), 0.9 * s, Paint()..color = _eyeCocoa);
+        canvas.drawCircle(Offset(miloC.dx + 1.8 * s, miloC.dy + 0.8 * s), 0.9 * s, Paint()..color = _eyeCocoa);
+        drawArmTo(-0.82, len: 11.4);
+
+      case CharacterPose.readingBook:
+        drawArmTo(-0.62, len: 11.2);
+        _drawOpenBook(canvas, Offset(6.5 * s, bodyTopY + 10.2 * s), s, outline, timeSeconds);
 
       case CharacterPose.carryingBayong:
         final swing = math.sin(walkPhase) * 0.25;
         drawArmTo(-0.34 + swing, len: 10.6);
-        // Classic woven Filipino bayong basket looped on forearm!
         _drawBayong(canvas, Offset(12.2 * s, bodyTopY + 13.0 * s + swing * 2.5 * s), s, outline);
 
       case CharacterPose.idle:
         drawArmTo(-0.08);
         if (holdingMug) {
-          final mugRect = RRect.fromRectAndRadius(
-            Rect.fromLTWH(9.2 * s, bodyTopY + 10.2 * s, 6.2 * s, 6.5 * s),
-            Radius.circular(1.6 * s),
-          );
-          canvas.drawRRect(mugRect, Paint()..color = CozyPalette.cream);
-          canvas.drawRRect(mugRect, outline);
-          // Warm mug coffee rim & tiny handle
-          canvas.drawArc(
-            Rect.fromCenter(center: Offset(15.6 * s, bodyTopY + 13.4 * s), width: 3.2 * s, height: 3.6 * s),
-            -math.pi * 0.5,
-            math.pi,
-            false,
-            outline,
+          _drawCoffeeMug(canvas, Offset(12.2 * s, bodyTopY + 13.4 * s), s, outline);
+          ParticleSystem.paintSteam(
+            canvas,
+            Offset(12.2 * s, bodyTopY + 9.2 * s),
+            s * 0.36,
+            timeSeconds,
+            count: 2,
           );
         }
     }
   }
 
+  static void _drawLaundryBasket(
+    Canvas canvas,
+    Offset center,
+    double fold,
+    double s,
+    Paint outline,
+  ) {
+    final bx = center.dx;
+    final by = center.dy;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(bx - 1.5 * s, by - 5.2 * s + fold * 0.3), width: 10.8 * s, height: 4.5 * s),
+        Radius.circular(2.0 * s),
+      ),
+      Paint()..color = CozyPalette.skyBlue,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(bx + 1.2 * s, by - 8.2 * s + fold * 0.5), width: 9.4 * s, height: 4.0 * s),
+        Radius.circular(2.0 * s),
+      ),
+      Paint()..color = CozyPalette.peach,
+    );
+    final basket = Path()
+      ..moveTo(bx - 8.2 * s, by - 4.0 * s)
+      ..lineTo(bx + 8.2 * s, by - 4.0 * s)
+      ..lineTo(bx + 6.4 * s, by + 5.8 * s)
+      ..lineTo(bx - 6.4 * s, by + 5.8 * s)
+      ..close();
+    canvas.drawPath(basket, Paint()..color = const Color(0xFFE7D0B5));
+    canvas.drawPath(basket, outline);
+    final weaveP = _sepiaOutline(0.75 * s, alpha: 0.38);
+    canvas.drawLine(Offset(bx - 7.4 * s, by - 0.5 * s), Offset(bx + 7.4 * s, by - 0.5 * s), weaveP);
+    canvas.drawLine(Offset(bx - 6.8 * s, by + 2.6 * s), Offset(bx + 6.8 * s, by + 2.6 * s), weaveP);
+  }
+
+  static void _drawCoffeeMug(Canvas canvas, Offset center, double s, Paint outline) {
+    final mugRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: center, width: 6.2 * s, height: 6.5 * s),
+      Radius.circular(1.6 * s),
+    );
+    canvas.drawRRect(mugRect, Paint()..color = CozyPalette.cream);
+    canvas.drawRRect(mugRect, outline);
+    canvas.drawArc(
+      Rect.fromCenter(center: Offset(center.dx + 3.2 * s, center.dy), width: 3.2 * s, height: 3.6 * s),
+      -math.pi * 0.5,
+      math.pi,
+      false,
+      outline,
+    );
+  }
+
+  static void _drawOpenBook(
+    Canvas canvas,
+    Offset center,
+    double s,
+    Paint outline,
+    double timeSeconds,
+  ) {
+    final flutter = math.sin(timeSeconds * 1.4) * 0.6 * s;
+    final leftPage = Path()
+      ..moveTo(center.dx, center.dy + 3.2 * s)
+      ..lineTo(center.dx - 7.6 * s, center.dy + 1.8 * s)
+      ..lineTo(center.dx - 7.6 * s, center.dy - 5.8 * s)
+      ..lineTo(center.dx, center.dy - 4.4 * s + flutter)
+      ..close();
+    final rightPage = Path()
+      ..moveTo(center.dx, center.dy + 3.2 * s)
+      ..lineTo(center.dx + 7.6 * s, center.dy + 1.8 * s)
+      ..lineTo(center.dx + 7.6 * s, center.dy - 5.8 * s)
+      ..lineTo(center.dx, center.dy - 4.4 * s + flutter)
+      ..close();
+    canvas.drawPath(leftPage, Paint()..color = CozyPalette.cream);
+    canvas.drawPath(rightPage, Paint()..color = CozyPalette.creamWarm);
+    canvas.drawPath(leftPage, outline);
+    canvas.drawPath(rightPage, outline);
+    canvas.drawLine(
+      Offset(center.dx - 5.8 * s, center.dy - 2.6 * s),
+      Offset(center.dx - 1.6 * s, center.dy - 2.0 * s),
+      _sepiaOutline(0.7 * s, alpha: 0.42),
+    );
+    canvas.drawLine(
+      Offset(center.dx + 1.6 * s, center.dy - 2.0 * s),
+      Offset(center.dx + 5.8 * s, center.dy - 2.6 * s),
+      _sepiaOutline(0.7 * s, alpha: 0.42),
+    );
+  }
+
   static void _drawBayong(Canvas canvas, Offset center, double s, Paint outline) {
-    // Braided rattan handles
     canvas.drawArc(
       Rect.fromCenter(center: Offset(center.dx, center.dy - 6.5 * s), width: 7.5 * s, height: 8.5 * s),
       math.pi,
       math.pi,
       false,
-      CozyPalette.outlinePaint(strokeWidth: 1.5 * s, alpha: 0.72),
+      _sepiaOutline(1.5 * s, alpha: 0.68),
     );
-    // Fresh malunggay & golden mango peeking out top!
     canvas.drawCircle(
       Offset(center.dx - 3.2 * s, center.dy - 5.2 * s),
       2.9 * s,
@@ -680,7 +1015,6 @@ abstract final class CharacterPainter {
       Rect.fromCenter(center: Offset(center.dx + 2.8 * s, center.dy - 4.8 * s), width: 5.0 * s, height: 3.6 * s),
       Paint()..color = CozyPalette.goldStar,
     );
-    // Woven basket trapezoid
     final bag = Path()
       ..moveTo(center.dx - 6.2 * s, center.dy - 3.8 * s)
       ..lineTo(center.dx + 6.2 * s, center.dy - 3.8 * s)
@@ -689,7 +1023,6 @@ abstract final class CharacterPainter {
       ..close();
     canvas.drawPath(bag, Paint()..color = const Color(0xFFE7C79B));
     canvas.drawPath(bag, outline);
-    // Checkerboard weave accent band
     final stripeP = Paint()..color = CozyPalette.terracotta.withValues(alpha: 0.65);
     canvas.drawRect(
       Rect.fromCenter(center: Offset(center.dx, center.dy + 1.0 * s), width: 9.8 * s, height: 2.2 * s),
@@ -698,7 +1031,7 @@ abstract final class CharacterPainter {
     canvas.drawLine(
       Offset(center.dx, center.dy - 3.6 * s),
       Offset(center.dx, center.dy + 6.0 * s),
-      CozyPalette.outlinePaint(strokeWidth: 0.75 * s, alpha: 0.36),
+      _sepiaOutline(0.75 * s, alpha: 0.36),
     );
   }
 
@@ -719,8 +1052,9 @@ abstract final class CharacterPainter {
     );
   }
 
-  /// Paints adorable Toddler (Milo) with big glossy chibi eyes, fluffy baby
-  /// bangs, bouncy hair tuft, expressive poses, and un-mirrored mood bubble.
+  /// Paints adorable Toddler (Milo) with big glossy chibi eyes, watercolor
+  /// warmth shading, breathing Zzz notes when napping, soap bubbles when bathing,
+  /// expressive poses, and optional un-mirrored mood bubble.
   static void paintToddler(
     Canvas canvas,
     Offset footCenter,
@@ -731,26 +1065,28 @@ abstract final class CharacterPainter {
     bool showBubble = true,
     ToddlerPose pose = ToddlerPose.playingBlocks,
     bool facingLeft = false,
+    bool isBathing = false,
+    Offset shadowOffset = Offset.zero,
   }) {
     final s = tileW / 54.0;
     final effectivePose = isNapping ? ToddlerPose.napping : pose;
-    final outline = CozyPalette.outlinePaint(strokeWidth: 1.15 * s, alpha: 0.6);
+    final outline = _sepiaOutline(1.15 * s, alpha: 0.68);
 
     canvas.save();
     canvas.translate(footCenter.dx, footCenter.dy);
 
-    // Soft drop shadow
+    // Soft grounded shadow
     canvas.drawOval(
       Rect.fromCenter(
-        center: Offset(0, 1.2 * s),
+        center: Offset(shadowOffset.dx, 1.2 * s + shadowOffset.dy),
         width: (effectivePose == ToddlerPose.napping ? 26 : 18) * s,
-        height: 8.0 * s,
+        height: 8.2 * s,
       ),
-      Paint()..color = CozyPalette.shadowSoft,
+      Paint()..color = CozyPalette.shadowSoft.withValues(alpha: 0.22),
     );
 
     if (effectivePose == ToddlerPose.napping) {
-      // Cozy quilted sage blanket & sleeping baby Milo
+      final breath = math.sin(timeSeconds * 1.9) * 0.95 * s;
       final pillow = RRect.fromRectAndRadius(
         Rect.fromCenter(center: Offset(-8.0 * s, -7.2 * s), width: 10 * s, height: 6.5 * s),
         Radius.circular(3.0 * s),
@@ -758,20 +1094,21 @@ abstract final class CharacterPainter {
       canvas.drawRRect(pillow, Paint()..color = CozyPalette.cream);
       canvas.drawRRect(pillow, outline);
       final mat = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(2.0 * s, -4.6 * s), width: 22 * s, height: 10.5 * s),
+        Rect.fromCenter(
+          center: Offset(2.0 * s, -4.6 * s - breath * 0.4),
+          width: 22 * s,
+          height: 10.5 * s + breath,
+        ),
         Radius.circular(5.2 * s),
       );
       canvas.drawRRect(mat, Paint()..color = CozyPalette.sageLight);
       canvas.drawRRect(mat, outline);
-      // Tiny quilted star dots on blanket
-      canvas.drawCircle(Offset(4.0 * s, -5.2 * s), 1.3 * s, Paint()..color = CozyPalette.butterYellow);
-      canvas.drawCircle(Offset(8.5 * s, -3.5 * s), 1.1 * s, Paint()..color = CozyPalette.blush);
+      canvas.drawCircle(Offset(4.0 * s, -5.2 * s - breath * 0.5), 1.3 * s, Paint()..color = CozyPalette.butterYellow);
+      canvas.drawCircle(Offset(8.5 * s, -3.5 * s - breath * 0.4), 1.1 * s, Paint()..color = CozyPalette.blush);
 
-      // Sleeping chibi head peeking out
-      final hc = Offset(-6.5 * s, -10.2 * s);
-      canvas.drawCircle(hc, 8.2 * s, Paint()..color = _skinToddler);
+      final hc = Offset(-6.5 * s, -10.2 * s - breath * 0.35);
+      _drawWatercolorHeadShade(canvas, hc, 8.2 * s, _skinToddler);
       canvas.drawCircle(hc, 8.2 * s, outline);
-      // Hair cap & cute tuft
       canvas.drawArc(
         Rect.fromCenter(center: Offset(hc.dx, hc.dy - 1.5 * s), width: 16.4 * s, height: 14.0 * s),
         math.pi * 0.92,
@@ -779,9 +1116,8 @@ abstract final class CharacterPainter {
         true,
         Paint()..color = _hairSoft,
       );
-      canvas.drawCircle(Offset(-9.5 * s, -17.2 * s), 3.0 * s, Paint()..color = _hairSoft);
-      // Peaceful closed eyes + blush
-      final zs = CozyPalette.outlinePaint(strokeWidth: 1.15 * s, alpha: 0.85);
+      canvas.drawCircle(Offset(-9.5 * s, -17.2 * s - breath * 0.3), 3.0 * s, Paint()..color = _hairSoft);
+      final zs = _sepiaOutline(1.15 * s, alpha: 0.85);
       canvas.drawArc(
         Rect.fromCenter(center: Offset(hc.dx - 2.6 * s, hc.dy + 0.5 * s), width: 3.1 * s, height: 2.0 * s),
         0.1,
@@ -798,22 +1134,29 @@ abstract final class CharacterPainter {
       );
       canvas.drawOval(
         Rect.fromCenter(center: Offset(hc.dx - 4.5 * s, hc.dy + 2.5 * s), width: 2.8 * s, height: 1.6 * s),
-        Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.36),
+        Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.34),
       );
       canvas.drawOval(
         Rect.fromCenter(center: Offset(hc.dx + 4.5 * s, hc.dy + 2.5 * s), width: 2.8 * s, height: 1.6 * s),
-        Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.36),
+        Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.34),
       );
 
-      // Floating dreamy Zzz
-      final zPhase = (timeSeconds * 0.62) % 1.0;
-      _drawFloatingText(
-        canvas,
-        'Zzz',
-        Offset(5.0 * s + math.sin(timeSeconds * 2.0) * 2.2 * s, -19.5 * s - zPhase * 12.0 * s),
-        10.5 * s,
-        CozyPalette.lavenderNight.withValues(alpha: (1.0 - zPhase * 0.55).clamp(0.32, 0.95)),
-      );
+      // Gentle staggered breathing Zzz notes drifting softly upward
+      for (var i = 0; i < 3; i++) {
+        final zPhase = ((timeSeconds * 0.48) + i * 0.33) % 1.0;
+        final alpha = math.sin(zPhase * math.pi).clamp(0.0, 1.0) * 0.88;
+        final letter = i == 0 ? 'Z' : 'z';
+        _drawFloatingText(
+          canvas,
+          letter,
+          Offset(
+            2.0 * s + i * 4.2 * s + math.sin(timeSeconds * 2.0 + i) * 2.0 * s,
+            -18.0 * s - zPhase * 18.0 * s,
+          ),
+          (10.8 - i * 1.4) * s,
+          CozyPalette.lavenderNight.withValues(alpha: alpha),
+        );
+      }
       canvas.restore();
       return;
     }
@@ -833,10 +1176,8 @@ abstract final class CharacterPainter {
     canvas.translate(0, sitDrop);
     canvas.rotate(waddle);
 
-    // Chubby feet / kicking steps
     final step = isToddling ? math.sin(timeSeconds * 8.5) * 3.0 * s : 0.0;
     if (isSeated) {
-      // Adorable seated splayed feet
       canvas.drawOval(
         Rect.fromCenter(center: Offset(-6.5 * s, -3.5 * s), width: 5.5 * s, height: 3.6 * s),
         Paint()..color = const Color(0xFFFFE0B5),
@@ -856,7 +1197,6 @@ abstract final class CharacterPainter {
       );
     }
 
-    // Pastel sky-blue shorts
     final shorts = RRect.fromRectAndRadius(
       Rect.fromCenter(center: Offset(0, -6.4 * s - bounce * 0.4), width: 13.8 * s, height: 7.5 * s),
       Radius.circular(3.2 * s),
@@ -864,12 +1204,22 @@ abstract final class CharacterPainter {
     canvas.drawRRect(shorts, Paint()..color = CozyPalette.skyBlue);
     canvas.drawRRect(shorts, outline);
 
-    // Peach romper tee with cute star button
     final tee = RRect.fromRectAndRadius(
       Rect.fromCenter(center: Offset(0, -12.6 * s - bounce * 0.6), width: 15.2 * s, height: 10.6 * s),
       Radius.circular(4.5 * s),
     );
-    canvas.drawRRect(tee, Paint()..color = CozyPalette.peach);
+    canvas.drawRRect(
+      tee,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.lerp(CozyPalette.peach, CozyPalette.cream, 0.25)!,
+            CozyPalette.peach,
+          ],
+        ).createShader(tee.outerRect),
+    );
     canvas.drawRRect(tee, outline);
     canvas.drawCircle(
       Offset(0, -13.0 * s - bounce * 0.6),
@@ -877,11 +1227,9 @@ abstract final class CharacterPainter {
       Paint()..color = CozyPalette.butterYellow,
     );
 
-    // Toddler pose arms & props
     switch (effectivePose) {
       case ToddlerPose.playingBlocks:
         final lift = (math.sin(timeSeconds * 4.5) + 1.0) * 0.5;
-        // Stack of 3 colorful wooden blocks right in front of Milo!
         final bx = 11.2 * s;
         final by = -3.8 * s;
         _drawBlock(canvas, Offset(bx, by), 5.6 * s, CozyPalette.terracotta, outline);
@@ -893,7 +1241,6 @@ abstract final class CharacterPainter {
           CozyPalette.goldStar,
           outline,
         );
-        // Reaching hand
         canvas.drawCircle(
           Offset(8.2 * s, -11.5 * s - lift * 3.0 * s),
           2.6 * s,
@@ -901,19 +1248,14 @@ abstract final class CharacterPainter {
         );
       case ToddlerPose.huggingPlushie:
         final sway = math.sin(timeSeconds * 3.0) * 1.1 * s;
-        // Adorable cuddly brown teddy bear!
         final bearC = Offset(6.5 * s + sway, -11.5 * s);
-        // Ears
         canvas.drawCircle(Offset(bearC.dx - 3.6 * s, bearC.dy - 4.2 * s), 2.1 * s, Paint()..color = const Color(0xFFA97B55));
         canvas.drawCircle(Offset(bearC.dx + 3.6 * s, bearC.dy - 4.2 * s), 2.1 * s, Paint()..color = const Color(0xFFA97B55));
-        // Head & body
         canvas.drawOval(Rect.fromCenter(center: Offset(bearC.dx, bearC.dy + 3.0 * s), width: 8.6 * s, height: 7.5 * s), Paint()..color = const Color(0xFFB88862));
         canvas.drawCircle(Offset(bearC.dx, bearC.dy - 1.4 * s), 4.6 * s, Paint()..color = const Color(0xFFB88862));
         canvas.drawCircle(Offset(bearC.dx, bearC.dy - 1.4 * s), 4.6 * s, outline);
-        // Cream muzzle
         canvas.drawOval(Rect.fromCenter(center: Offset(bearC.dx, bearC.dy - 0.4 * s), width: 3.4 * s, height: 2.3 * s), Paint()..color = CozyPalette.creamWarm);
         canvas.drawCircle(Offset(bearC.dx, bearC.dy - 0.9 * s), 0.75 * s, Paint()..color = _eyeCocoa);
-        // Little hugging arm wrapped across teddy
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromCenter(center: Offset(4.5 * s, -10.8 * s), width: 7.5 * s, height: 3.6 * s),
@@ -934,7 +1276,6 @@ abstract final class CharacterPainter {
         canvas.drawRRect(arm, outline);
         canvas.restore();
       case ToddlerPose.toddling:
-        // Cute balance arms raised gently while waddling
         canvas.drawOval(
           Rect.fromCenter(center: Offset(-9.2 * s, -13.5 * s - bounce), width: 5.0 * s, height: 3.8 * s),
           Paint()..color = CozyPalette.peach,
@@ -947,12 +1288,10 @@ abstract final class CharacterPainter {
         break;
     }
 
-    // Big adorable chibi head
     final headCenter = Offset(0, -24.8 * s - bounce);
-    canvas.drawCircle(headCenter, 9.8 * s, Paint()..color = _skinToddler);
+    _drawWatercolorHeadShade(canvas, headCenter, 9.8 * s, _skinToddler);
     canvas.drawCircle(headCenter, 9.8 * s, outline);
 
-    // Fluffy baby bangs + hair cap
     final hair = Path()
       ..moveTo(-9.6 * s, headCenter.dy + 0.2 * s)
       ..quadraticBezierTo(-10.4 * s, headCenter.dy - 10.2 * s, 0, headCenter.dy - 10.0 * s)
@@ -964,7 +1303,6 @@ abstract final class CharacterPainter {
     canvas.drawPath(hair, Paint()..color = _hairSoft);
     canvas.drawPath(hair, outline);
 
-    // Glossy baby hair highlight
     canvas.drawArc(
       Rect.fromCenter(center: Offset(0, headCenter.dy - 5.2 * s), width: 13.5 * s, height: 5.5 * s),
       math.pi * 1.15,
@@ -977,7 +1315,6 @@ abstract final class CharacterPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // Signature round curly baby hair tuft on top!
     final tuft = Path()
       ..moveTo(-1.4 * s, headCenter.dy - 9.0 * s)
       ..quadraticBezierTo(-5.0 * s, headCenter.dy - 14.8 * s, 1.8 * s, headCenter.dy - 13.6 * s)
@@ -986,8 +1323,7 @@ abstract final class CharacterPainter {
     canvas.drawPath(tuft, Paint()..color = _hairSoft);
     canvas.drawPath(tuft, outline);
 
-    // Big sparkling baby chibi eyes + chubby rosy cheeks
-    final blink = ((timeSeconds + 1.4) % 3.8) < 0.13;
+    final blink = _isBlinking(timeSeconds, 1.4);
     _drawExpressiveFace(
       canvas,
       headCenter: headCenter,
@@ -999,17 +1335,27 @@ abstract final class CharacterPainter {
       hasLashes: false,
       blink: blink,
       happySquint: effectivePose == ToddlerPose.huggingPlushie,
+      sparkleEyes: effectivePose == ToddlerPose.waving || isBathing,
       smileWidth: 4.0,
       openSmile: effectivePose == ToddlerPose.waving,
     );
 
     canvas.restore(); // undo facing/seat/waddle
 
-    // Un-mirrored cute compact mood bubble floating gently above Milo
+    if (isBathing) {
+      ParticleSystem.paintSoapBubbles(
+        canvas,
+        Offset(0, -18.0 * s - bounce),
+        s * 0.72,
+        timeSeconds,
+        count: 5,
+      );
+    }
+
     if (showBubble && moodBubble.isNotEmpty) {
       final bob = math.sin(timeSeconds * 2.5) * 1.6 * s;
-      final label = moodBubble.length > 16 ? '${moodBubble.substring(0, 14)}…' : moodBubble;
-      _drawSpeechBubble(
+      final label = truncateGraphemes(moodBubble, 16);
+      drawSpeechBubble(
         canvas,
         label,
         Offset(0, -47.0 * s - bounce + sitDrop + bob),
@@ -1029,8 +1375,9 @@ abstract final class CharacterPainter {
     canvas.drawRRect(rect, outline);
   }
 
-  /// Paints Husband (Paolo) with neat '90s hair, collared polo (morning) or
-  /// home tee (evening), expressive chibi face, walking/waving poses, and bag.
+  /// Paints Husband (Paolo) with neat '90s hair, collared work polo (morning or
+  /// while walking home before arrival) or relaxed home tee (evening), expressive
+  /// chibi face, room-specific props, and optional speech bubble.
   static void paintHusband(
     Canvas canvas,
     Offset footCenter,
@@ -1040,65 +1387,93 @@ abstract final class CharacterPainter {
     CharacterPose pose = CharacterPose.idle,
     bool facingLeft = false,
     String? speechBubble,
+    bool showBubble = true,
     bool carryingBag = false,
+    bool? wearingWorkOutfit,
+    bool sparkleEyes = false,
+    Offset shadowOffset = Offset.zero,
   }) {
     final s = tileW / 54.0;
     final isWalking = pose == CharacterPose.walking || pose == CharacterPose.carryingBayong;
+    final isKneeling = pose == CharacterPose.tidyingToys;
     final walkPhase = timeSeconds * 7.8;
     final bob = isWalking
         ? (math.sin(walkPhase).abs() * 2.4 * s)
         : (math.sin(timeSeconds * 2.1 + 1.0) * 1.05 * s);
-    final outline = CozyPalette.outlinePaint(strokeWidth: 1.2 * s, alpha: 0.6);
+    final outline = _sepiaOutline(1.2 * s, alpha: 0.68);
+    final isWorkWear = wearingWorkOutfit ?? (minuteOfDay < 1015);
     final isEvening = minuteOfDay >= 1015;
-    final shirtColor = isEvening ? const Color(0xFFE6C8A5) : CozyPalette.sage;
-    final showBag = carryingBag || (isEvening && minuteOfDay <= 1045);
+    final shirtColor = isWorkWear ? CozyPalette.sage : const Color(0xFFE6C8A5);
+    final showBag = carryingBag;
+    final dropY = isKneeling ? 5.2 * s : 0.0;
 
     canvas.save();
     canvas.translate(footCenter.dx, footCenter.dy);
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(0, 1.2 * s), width: 23 * s, height: 9 * s),
-      Paint()..color = CozyPalette.shadowSoft,
+      Rect.fromCenter(
+        center: Offset(shadowOffset.dx, 1.2 * s + shadowOffset.dy),
+        width: 23 * s,
+        height: 9.2 * s,
+      ),
+      Paint()..color = CozyPalette.shadowSoft.withValues(alpha: 0.22),
     );
 
     canvas.save();
     if (facingLeft) {
       canvas.scale(-1, 1);
     }
+    canvas.translate(0, dropY);
 
-    // Swinging trousers / shoes
     final step = isWalking ? math.sin(walkPhase) * 4.2 * s : 0.0;
     for (final (dx, swing) in [(-3.7 * s, step), (3.7 * s, -step)]) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(dx + swing * 0.55, -8.5 * s), width: 6.4 * s, height: 13.5 * s),
+          Rect.fromCenter(
+            center: Offset(dx + swing * 0.55, (isKneeling ? -6.5 : -8.5) * s),
+            width: 6.4 * s,
+            height: (isKneeling ? 9.5 : 13.5) * s,
+          ),
           Radius.circular(2.6 * s),
         ),
         Paint()..color = const Color(0xFF707C92),
       );
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(dx + swing * 0.55, -8.5 * s), width: 6.4 * s, height: 13.5 * s),
+          Rect.fromCenter(
+            center: Offset(dx + swing * 0.55, (isKneeling ? -6.5 : -8.5) * s),
+            width: 6.4 * s,
+            height: (isKneeling ? 9.5 : 13.5) * s,
+          ),
           Radius.circular(2.6 * s),
         ),
         outline,
       );
-      // Warm brown shoes / home slippers
       canvas.drawOval(
         Rect.fromCenter(center: Offset(dx + swing, -1.6 * s), width: 6.8 * s, height: 3.8 * s),
-        Paint()..color = isEvening ? CozyPalette.creamWarm : const Color(0xFF6B4C3B),
+        Paint()..color = isWorkWear ? const Color(0xFF6B4C3B) : CozyPalette.creamWarm,
       );
     }
 
-    // Warm collared polo/shirt
     final shirt = RRect.fromRectAndRadius(
       Rect.fromCenter(center: Offset(0, -24.2 * s - bob), width: 18.8 * s, height: 18.2 * s),
       Radius.circular(5.2 * s),
     );
-    canvas.drawRRect(shirt, Paint()..color = shirtColor);
+    canvas.drawRRect(
+      shirt,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.lerp(shirtColor, CozyPalette.cream, 0.20)!,
+            shirtColor,
+            CozyPalette.darken(shirtColor, 0.08),
+          ],
+        ).createShader(shirt.outerRect),
+    );
     canvas.drawRRect(shirt, outline);
 
-    // Classic '90s collar triangle & placket
     final collar = Path()
       ..moveTo(-4.5 * s, -32.6 * s - bob)
       ..lineTo(0, -27.2 * s - bob)
@@ -1108,9 +1483,15 @@ abstract final class CharacterPainter {
     canvas.drawCircle(Offset(0, -25.2 * s - bob), 0.9 * s, Paint()..color = CozyPalette.honeyWood);
 
     // Back arm
+    final backAngle = switch (pose) {
+      CharacterPose.readingBook || CharacterPose.foldingLaundry => -0.62,
+      CharacterPose.tidyingToys => -0.45,
+      CharacterPose.walking || CharacterPose.carryingBayong => -math.sin(walkPhase) * 0.42,
+      _ => 0.08,
+    };
     canvas.save();
-    canvas.translate(-10.0 * s, -29.8 * s - bob);
-    canvas.rotate(isWalking ? -math.sin(walkPhase) * 0.42 : 0.08);
+    canvas.translate(-10.0 * s + (backAngle < -0.3 ? 3.5 * s : 0.0), -29.8 * s - bob);
+    canvas.rotate(backAngle);
     final backArm = RRect.fromRectAndRadius(
       Rect.fromLTWH(-2.4 * s, -0.5 * s, 4.8 * s, 12.2 * s),
       Radius.circular(2.4 * s),
@@ -1120,14 +1501,33 @@ abstract final class CharacterPainter {
     canvas.drawCircle(Offset(0, 11.4 * s), 2.2 * s, Paint()..color = _skinDad);
     canvas.restore();
 
-    // Front arm (waving, walking, or holding coffee/bag)
+    // Front arm
+    final kapeLift = pose == CharacterPose.sippingKape
+        ? (() {
+            final c = (timeSeconds + 2.4) % 6.0;
+            final l = c < 1.2
+                ? c / 1.2
+                : c < 2.4
+                    ? 1.0
+                    : c < 3.6
+                        ? 1.0 - (c - 2.4) / 1.2
+                        : 0.0;
+            return l * l * (3.0 - 2.0 * l);
+          })()
+        : 0.0;
     canvas.save();
     canvas.translate(10.0 * s, -29.8 * s - bob);
     final frontAngle = pose == CharacterPose.waving
         ? -2.3 + math.sin(timeSeconds * 11.0) * 0.34
-        : isWalking
-            ? math.sin(walkPhase) * 0.45
-            : -0.06;
+        : pose == CharacterPose.sippingKape
+            ? -0.22 - kapeLift * 0.96
+            : pose == CharacterPose.readingBook || pose == CharacterPose.foldingLaundry
+                ? -0.62
+                : pose == CharacterPose.tidyingToys
+                    ? -0.42 + math.sin(timeSeconds * 4.2) * 0.14
+                    : isWalking
+                        ? math.sin(walkPhase) * 0.45
+                        : -0.06;
     canvas.rotate(frontAngle);
     final frontArm = RRect.fromRectAndRadius(
       Rect.fromLTWH(-2.4 * s, -0.5 * s, 4.8 * s, 12.2 * s),
@@ -1138,7 +1538,7 @@ abstract final class CharacterPainter {
     canvas.drawCircle(Offset(0, 11.4 * s), 2.2 * s, Paint()..color = _skinDad);
     canvas.restore();
 
-    // Commute satchel / evening palengke paper bag!
+    // Pose-specific props
     if (showBag) {
       final bag = RRect.fromRectAndRadius(
         Rect.fromCenter(center: Offset(13.2 * s, -15.5 * s - bob), width: 9.2 * s, height: 11.2 * s),
@@ -1146,7 +1546,6 @@ abstract final class CharacterPainter {
       );
       canvas.drawRRect(bag, Paint()..color = CozyPalette.honeyWood);
       canvas.drawRRect(bag, outline);
-      // Leafy malunggay peeking out if evening!
       if (isEvening) {
         canvas.drawCircle(
           Offset(12.0 * s, -22.2 * s - bob),
@@ -1159,28 +1558,55 @@ abstract final class CharacterPainter {
           Paint()..color = CozyPalette.sage,
         );
       } else {
-        // Work bag buckle strap
         canvas.drawRect(
           Rect.fromCenter(center: Offset(13.2 * s, -18.2 * s - bob), width: 9.0 * s, height: 2.0 * s),
           Paint()..color = CozyPalette.windowFrame,
         );
       }
-    } else if (!isEvening && pose != CharacterPose.waving) {
-      // Morning coffee mug
-      final mug = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(-12.2 * s, -19.2 * s - bob), width: 6.0 * s, height: 6.4 * s),
-        Radius.circular(1.5 * s),
+    } else if (pose == CharacterPose.sippingKape) {
+      final mugPos = Offset(
+        11.2 * s - kapeLift * 4.8 * s,
+        -19.2 * s - bob - kapeLift * 13.5 * s,
       );
-      canvas.drawRRect(mug, Paint()..color = CozyPalette.cream);
-      canvas.drawRRect(mug, outline);
+      _drawCoffeeMug(canvas, mugPos, s, outline);
+      ParticleSystem.paintSteam(
+        canvas,
+        Offset(mugPos.dx, mugPos.dy - 4.2 * s),
+        s * 0.42,
+        timeSeconds + 1.2,
+        count: 2,
+      );
+    } else if (pose == CharacterPose.readingBook) {
+      _drawOpenBook(canvas, Offset(3.5 * s, -20.5 * s - bob), s, outline, timeSeconds);
+    } else if (pose == CharacterPose.tidyingToys) {
+      _drawBlock(canvas, Offset(11.4 * s, -13.0 * s - bob), 5.2 * s, CozyPalette.terracotta, outline);
+      _drawBlock(canvas, Offset(16.2 * s, -10.8 * s - bob), 4.6 * s, CozyPalette.goldStar, outline);
+    } else if (pose == CharacterPose.foldingLaundry) {
+      final fold = math.sin(timeSeconds * 4.2) * 1.2 * s;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(2.0 * s, -18.5 * s - bob + fold * 0.3), width: 13.2 * s, height: 4.4 * s),
+          Radius.circular(1.8 * s),
+        ),
+        Paint()..color = CozyPalette.sageLight,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(2.4 * s, -22.5 * s - bob + fold * 0.3), width: 12.0 * s, height: 4.2 * s),
+          Radius.circular(1.8 * s),
+        ),
+        Paint()..color = CozyPalette.cream,
+      );
+    } else if (!isEvening && pose != CharacterPose.waving) {
+      final mugPos = Offset(-12.2 * s, -19.2 * s - bob);
+      _drawCoffeeMug(canvas, mugPos, s, outline);
+      ParticleSystem.paintSteam(canvas, Offset(mugPos.dx, mugPos.dy - 4.2 * s), s * 0.35, timeSeconds, count: 2);
     }
 
-    // Neck & expressive chibi head
     final headCenter = Offset(0, -41.5 * s - bob);
-    canvas.drawCircle(headCenter, 11.0 * s, Paint()..color = _skinDad);
+    _drawWatercolorHeadShade(canvas, headCenter, 11.0 * s, _skinDad);
     canvas.drawCircle(headCenter, 11.0 * s, outline);
 
-    // Neat '90s parted short dark hair with glossy sheen
     final hair = Path()
       ..moveTo(-10.8 * s, headCenter.dy + 0.5 * s)
       ..quadraticBezierTo(-11.8 * s, headCenter.dy - 12.2 * s, 0, headCenter.dy - 11.8 * s)
@@ -1204,7 +1630,7 @@ abstract final class CharacterPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    final blink = ((timeSeconds + 2.1) % 4.6) < 0.13;
+    final blink = _isBlinking(timeSeconds, 2.1);
     _drawExpressiveFace(
       canvas,
       headCenter: headCenter,
@@ -1216,17 +1642,18 @@ abstract final class CharacterPainter {
       hasLashes: false,
       blink: blink,
       happySquint: pose == CharacterPose.waving,
+      sparkleEyes: sparkleEyes || pose == CharacterPose.waving,
       smileWidth: 4.8,
       openSmile: pose == CharacterPose.waving,
     );
 
-    canvas.restore(); // undo mirror
+    canvas.restore(); // undo mirror/kneel
 
-    if (speechBubble != null && speechBubble.trim().isNotEmpty) {
-      _drawSpeechBubble(
+    if (showBubble && speechBubble != null && speechBubble.trim().isNotEmpty) {
+      drawSpeechBubble(
         canvas,
         speechBubble.trim(),
-        Offset(0, -64.5 * s - bob),
+        Offset(0, -64.5 * s - bob + dropY),
         s,
       );
     }
@@ -1234,8 +1661,8 @@ abstract final class CharacterPainter {
     canvas.restore();
   }
 
-  /// Draws glossy dark-cocoa anime/chibi eyes with dual sparkle highlights,
-  /// delicate lashes, soft rosy cheeks with tiny specular dots, and warm smile.
+  /// Draws glossy dark-cocoa anime/chibi eyes with mood-driven droop/sparkles,
+  /// soft arched brows, radial rosy cheeks, and warm smile.
   static void _drawExpressiveFace(
     Canvas canvas, {
     required Offset headCenter,
@@ -1249,12 +1676,29 @@ abstract final class CharacterPainter {
     required bool happySquint,
     required double smileWidth,
     bool openSmile = false,
+    bool sleepy = false,
+    bool sparkleEyes = false,
+    bool showBrows = true,
   }) {
     final leftEye = Offset(headCenter.dx - eyeSpacing * s, headCenter.dy + eyeY * s);
     final rightEye = Offset(headCenter.dx + eyeSpacing * s, headCenter.dy + eyeY * s);
 
+    // Subtle expressive eyebrows
+    if (showBrows) {
+      final browP = _sepiaOutline(0.95 * s, alpha: 0.62);
+      for (final ec in [leftEye, rightEye]) {
+        final isLeft = ec.dx < headCenter.dx;
+        final slope = sleepy ? (isLeft ? 0.5 : -0.5) : (sparkleEyes ? -0.35 : 0.0);
+        canvas.drawLine(
+          Offset(ec.dx - 1.8 * s, ec.dy - (eyeRadiusY + 1.55) * s + slope * s),
+          Offset(ec.dx + 1.8 * s, ec.dy - (eyeRadiusY + 1.55) * s - slope * s),
+          browP,
+        );
+      }
+    }
+
     if (blink || happySquint) {
-      final stroke = CozyPalette.outlinePaint(strokeWidth: 1.4 * s, alpha: 0.92);
+      final stroke = _sepiaOutline(1.4 * s, alpha: 0.88);
       for (final ec in [leftEye, rightEye]) {
         if (happySquint) {
           canvas.drawArc(
@@ -1275,15 +1719,14 @@ abstract final class CharacterPainter {
     } else {
       for (final ec in [leftEye, rightEye]) {
         final rx = eyeRadiusX * s;
-        final ry = eyeRadiusY * s;
-        // Dark cocoa oval iris
+        final ry = (sleepy ? eyeRadiusY * 0.62 : eyeRadiusY) * s;
+        final eyeCenter = Offset(ec.dx, ec.dy + (sleepy ? 0.5 * s : 0.0));
         canvas.drawOval(
-          Rect.fromCenter(center: ec, width: rx * 2, height: ry * 2),
+          Rect.fromCenter(center: eyeCenter, width: rx * 2, height: ry * 2),
           Paint()..color = _eyeCocoa,
         );
-        // Warm lower chestnut reflection crescent
         canvas.drawArc(
-          Rect.fromCenter(center: Offset(ec.dx, ec.dy + ry * 0.16), width: rx * 1.45, height: ry * 1.25),
+          Rect.fromCenter(center: Offset(eyeCenter.dx, eyeCenter.dy + ry * 0.16), width: rx * 1.45, height: ry * 1.25),
           0.25,
           math.pi - 0.5,
           false,
@@ -1292,25 +1735,32 @@ abstract final class CharacterPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 0.85 * s,
         );
-        // Dual crisp white sparkle highlights!
+        if (sparkleEyes) {
+          ParticleSystem.paintSparkle(
+            canvas,
+            Offset(eyeCenter.dx - rx * 0.24, eyeCenter.dy - ry * 0.24),
+            1.15 * s,
+            const Color(0xFFFFFCE3),
+          );
+        } else {
+          canvas.drawCircle(
+            Offset(eyeCenter.dx - rx * 0.34, eyeCenter.dy - ry * 0.34),
+            0.72 * s,
+            Paint()..color = Colors.white,
+          );
+        }
         canvas.drawCircle(
-          Offset(ec.dx - rx * 0.34, ec.dy - ry * 0.34),
-          0.72 * s,
-          Paint()..color = Colors.white,
-        );
-        canvas.drawCircle(
-          Offset(ec.dx + rx * 0.32, ec.dy + ry * 0.34),
+          Offset(eyeCenter.dx + rx * 0.32, eyeCenter.dy + ry * 0.34),
           0.38 * s,
-          Paint()..color = Colors.white.withValues(alpha: 0.92),
+          Paint()..color = Colors.white.withValues(alpha: 0.90),
         );
-        // Delicate lash curve
         final lashP = Paint()
           ..color = _eyeCocoa
           ..style = PaintingStyle.stroke
           ..strokeWidth = (hasLashes ? 1.15 : 0.9) * s
           ..strokeCap = StrokeCap.round;
         canvas.drawArc(
-          Rect.fromCenter(center: Offset(ec.dx, ec.dy - ry * 0.18), width: rx * 2.15, height: ry * 1.65),
+          Rect.fromCenter(center: Offset(eyeCenter.dx, eyeCenter.dy - ry * 0.18), width: rx * 2.15, height: ry * 1.65),
           math.pi + 0.3,
           math.pi - 0.6,
           false,
@@ -1319,33 +1769,37 @@ abstract final class CharacterPainter {
         if (hasLashes) {
           final dir = ec.dx < headCenter.dx ? -1.0 : 1.0;
           canvas.drawLine(
-            Offset(ec.dx + dir * rx * 0.92, ec.dy - ry * 0.42),
-            Offset(ec.dx + dir * rx * 1.38, ec.dy - ry * 0.86),
+            Offset(eyeCenter.dx + dir * rx * 0.92, eyeCenter.dy - ry * 0.42),
+            Offset(eyeCenter.dx + dir * rx * 1.38, eyeCenter.dy - ry * 0.86),
             lashP,
           );
         }
       }
     }
 
-    // Soft rosy cheeks + tiny specular highlight dots
-    final blushPaint = Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.38);
+    // Gentle radial blush cheeks matching pastel watercolor sprites
     final cheekOffsets = [
       Offset(headCenter.dx - (eyeSpacing + 2.4) * s, headCenter.dy + (eyeY + 2.8) * s),
       Offset(headCenter.dx + (eyeSpacing + 2.4) * s, headCenter.dy + (eyeY + 2.8) * s),
     ];
     for (final cc in cheekOffsets) {
       canvas.drawOval(
-        Rect.fromCenter(center: cc, width: 3.9 * s, height: 2.3 * s),
-        blushPaint,
+        Rect.fromCenter(center: cc, width: 4.8 * s, height: 3.0 * s),
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              CozyPalette.roseHeart.withValues(alpha: sparkleEyes ? 0.50 : 0.36),
+              CozyPalette.roseHeart.withValues(alpha: 0.0),
+            ],
+          ).createShader(Rect.fromCenter(center: cc, width: 4.8 * s, height: 3.0 * s)),
       );
       canvas.drawCircle(
-        Offset(cc.dx - 0.8 * s, cc.dy - 0.35 * s),
-        0.48 * s,
-        Paint()..color = Colors.white.withValues(alpha: 0.72),
+        Offset(cc.dx - 0.7 * s, cc.dy - 0.3 * s),
+        0.46 * s,
+        Paint()..color = Colors.white.withValues(alpha: 0.68),
       );
     }
 
-    // Expressive cute smile
     final mouthCenter = Offset(headCenter.dx, headCenter.dy + (eyeY + 2.9) * s);
     if (openSmile) {
       final mouthPath = Path()
@@ -1358,9 +1812,14 @@ abstract final class CharacterPainter {
         )
         ..close();
       canvas.drawPath(mouthPath, Paint()..color = const Color(0xFFD96D73));
-      canvas.drawPath(
-        mouthPath,
-        CozyPalette.outlinePaint(strokeWidth: 0.9 * s, alpha: 0.75),
+      canvas.drawPath(mouthPath, _sepiaOutline(0.9 * s, alpha: 0.68));
+    } else if (sleepy) {
+      canvas.drawArc(
+        Rect.fromCenter(center: mouthCenter, width: smileWidth * s, height: 1.8 * s),
+        0.2,
+        math.pi - 0.4,
+        false,
+        _sepiaOutline(1.05 * s, alpha: 0.75),
       );
     } else {
       canvas.drawArc(
@@ -1368,18 +1827,18 @@ abstract final class CharacterPainter {
         0.18,
         math.pi - 0.36,
         false,
-        CozyPalette.outlinePaint(strokeWidth: 1.15 * s, alpha: 0.88),
+        _sepiaOutline(1.15 * s, alpha: 0.80),
       );
     }
   }
 
-  static void _drawSpeechBubble(
-    Canvas canvas,
+  /// Measures a grapheme-safe pill speech bubble for collision-free overlay layout.
+  static ({TextPainter tp, double width, double height}) layoutSpeechBubble(
     String text,
-    Offset center,
-    double s,
-  ) {
-    final clean = text.length > 28 ? '${text.substring(0, 26)}…' : text;
+    double s, {
+    int maxGraphemes = 26,
+  }) {
+    final clean = truncateGraphemes(text, maxGraphemes);
     final tp = TextPainter(
       text: TextSpan(
         text: clean,
@@ -1393,16 +1852,41 @@ abstract final class CharacterPainter {
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.center,
     )..layout(maxWidth: (118 * s).clamp(96.0, 168.0));
+    return (tp: tp, width: tp.width + 12 * s, height: tp.height + 6.5 * s);
+  }
 
-    final pillW = tp.width + 12 * s;
-    final pillH = tp.height + 6.5 * s;
+  /// Draws a crisp soft speech bubble pill with optional opacity & tail offset.
+  static void drawSpeechBubble(
+    Canvas canvas,
+    String text,
+    Offset center,
+    double s, {
+    int maxGraphemes = 26,
+    double alpha = 1.0,
+    double? tailTipX,
+  }) {
+    if (alpha <= 0.02 || text.trim().isEmpty) return;
+    final layout = layoutSpeechBubble(text, s, maxGraphemes: maxGraphemes);
+    final pillW = layout.width;
+    final pillH = layout.height;
     final rect = RRect.fromRectAndRadius(
       Rect.fromCenter(center: center, width: pillW, height: pillH),
       Radius.circular(pillH * 0.5),
     );
+    final safeAlpha = alpha.clamp(0.0, 1.0);
+    final tp = layout.tp;
+
+    if (safeAlpha < 0.99) {
+      final layerRect = rect.outerRect.inflate(8.0 * s);
+      canvas.saveLayer(
+        layerRect,
+        Paint()..color = Colors.white.withValues(alpha: safeAlpha),
+      );
+    }
+
     canvas.drawRRect(
       rect.shift(Offset(0, 1.5 * s)),
-      Paint()..color = CozyPalette.cocoaInk.withValues(alpha: 0.12),
+      Paint()..color = _outlineSepia.withValues(alpha: 0.12),
     );
     canvas.drawRRect(
       rect,
@@ -1410,19 +1894,29 @@ abstract final class CharacterPainter {
     );
     canvas.drawRRect(
       rect,
-      CozyPalette.outlinePaint(strokeWidth: 1.0 * s, alpha: 0.42),
+      _sepiaOutline(1.0 * s, alpha: 0.44),
     );
-    // Tiny bubble tail
+    final tipX = (tailTipX ?? center.dx).clamp(
+      center.dx - pillW * 0.34,
+      center.dx + pillW * 0.34,
+    );
     final tail = Path()
-      ..moveTo(center.dx - 3.2 * s, center.dy + pillH * 0.5 - 0.5 * s)
-      ..lineTo(center.dx, center.dy + pillH * 0.5 + 3.6 * s)
-      ..lineTo(center.dx + 3.2 * s, center.dy + pillH * 0.5 - 0.5 * s)
+      ..moveTo(tipX - 3.2 * s, center.dy + pillH * 0.5 - 0.5 * s)
+      ..lineTo(tipX, center.dy + pillH * 0.5 + 3.6 * s)
+      ..lineTo(tipX + 3.2 * s, center.dy + pillH * 0.5 - 0.5 * s)
       ..close();
-    canvas.drawPath(tail, Paint()..color = CozyPalette.cardSurface.withValues(alpha: 0.96));
+    canvas.drawPath(
+      tail,
+      Paint()..color = CozyPalette.cardSurface.withValues(alpha: 0.96),
+    );
     tp.paint(
       canvas,
       Offset(center.dx - tp.width * 0.5, center.dy - tp.height * 0.5),
     );
+
+    if (safeAlpha < 0.99) {
+      canvas.restore();
+    }
   }
 
   static void _drawFloatingText(

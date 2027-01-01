@@ -113,9 +113,9 @@ enum HouseTier {
       case HouseTier.bahayMaliit:
         return 0;
       case HouseTier.tahanangMaaliwalas:
-        return 6500;
+        return 8500;
       case HouseTier.pangarapNaTahanan:
-        return 14000;
+        return 16500;
     }
   }
 
@@ -125,9 +125,9 @@ enum HouseTier {
       case HouseTier.bahayMaliit:
         return 1;
       case HouseTier.tahanangMaaliwalas:
-        return 2;
-      case HouseTier.pangarapNaTahanan:
         return 3;
+      case HouseTier.pangarapNaTahanan:
+        return 5;
     }
   }
 

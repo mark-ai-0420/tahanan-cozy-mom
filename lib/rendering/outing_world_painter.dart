@@ -41,7 +41,7 @@ abstract final class OutingWorldCatalog {
     OutingStation(
       id: 'fruit',
       title: 'Prutas Bilao',
-      subtitle: 'Mangga, saba & kalamansi',
+      subtitle: 'Mangga, saba, tomato & kalabasa',
       vendorName: 'Ate Rosa',
       categoryKey: 'fruits',
       gridX: 1.0,
@@ -54,7 +54,7 @@ abstract final class OutingWorldCatalog {
     OutingStation(
       id: 'veggie',
       title: 'Fresh Gulay',
-      subtitle: 'Malunggay, sayote & talong',
+      subtitle: 'Malunggay, sayote & kangkong',
       vendorName: 'Aling Nena',
       categoryKey: 'vegetables',
       gridX: 3.2,
@@ -67,7 +67,7 @@ abstract final class OutingWorldCatalog {
     OutingStation(
       id: 'fish',
       title: 'Sariwang Isda',
-      subtitle: 'Bangus, salmon & hipon',
+      subtitle: 'Bangus, salmon, shrimp & tuna',
       vendorName: 'Mang Jun',
       categoryKey: 'fish',
       gridX: 6.1,
@@ -80,7 +80,7 @@ abstract final class OutingWorldCatalog {
     OutingStation(
       id: 'meat',
       title: 'Carnehan Corner',
-      subtitle: 'Manok, baboy & baka',
+      subtitle: 'Manok, baboy & beef',
       vendorName: 'Kuya Ben',
       categoryKey: 'meat',
       gridX: 1.1,
@@ -109,11 +109,11 @@ abstract final class OutingWorldCatalog {
       subtitle: 'Head back to Tahanan',
       vendorName: 'Jeepney Stop',
       categoryKey: 'exit',
-      gridX: 4.6,
-      gridY: 6.7,
+      gridX: 5.1,
+      gridY: 6.9,
       awningColor: Color(0xFF8DB39B),
       accentColor: Color(0xFFFFF8EE),
-      greeting: 'Tara uwi na sa bahay! 🏡',
+      greeting: 'Tara uwi na sa bahay!',
       iconKey: 'exit',
     ),
   ];
@@ -177,11 +177,11 @@ abstract final class OutingWorldCatalog {
       subtitle: 'Head back to Tahanan',
       vendorName: 'Exit Arch',
       categoryKey: 'exit',
-      gridX: 4.6,
-      gridY: 6.7,
+      gridX: 5.1,
+      gridY: 6.9,
       awningColor: Color(0xFF8DB39B),
       accentColor: Color(0xFFFFF8EE),
-      greeting: 'See you soon! 🏡',
+      greeting: 'See you soon!',
       iconKey: 'exit',
     ),
   ];
@@ -262,7 +262,7 @@ class OutingWorldPainter extends CustomPainter {
     );
   }
 
-  /// Returns the tapped [OutingStation] if [pos] hits its awning, booth, or sign.
+  /// Returns the tapped [OutingStation] if [pos] hits its tight booth footprint.
   static OutingStation? hitTestStation(
     Offset pos,
     Size size,
@@ -271,7 +271,7 @@ class OutingWorldPainter extends CustomPainter {
     final iso = fitMarket(size);
     final s = iso.tileWidth / 44.0;
     final stations = OutingWorldCatalog.stationsFor(dest);
-    // Test front-most stations first
+    // Test front-most stations first.
     final sorted = List<OutingStation>.from(stations)
       ..sort((a, b) {
         final da = IsoMath.depthKey(a.gridX, a.gridY);
@@ -281,8 +281,8 @@ class OutingWorldPainter extends CustomPainter {
 
     for (final st in sorted) {
       final base = iso.gridToScreen(st.gridX, st.gridY, z: 14 * s);
-      final hitW = (st.id == 'exit' ? 88 : 94) * s;
-      final hitH = (st.id == 'exit' ? 68 : 76) * s;
+      final hitW = (st.id == 'exit' ? 54 : 56) * s;
+      final hitH = (st.id == 'exit' ? 50 : 54) * s;
       final rect = Rect.fromCenter(center: base, width: hitW, height: hitH);
       if (rect.contains(pos)) {
         return st;
@@ -326,15 +326,15 @@ class OutingWorldPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
     );
 
-    // 3. Back perimeter walls (breezy market awning wall or sunlit glass showroom wall)
+    // 3. Back perimeter walls
     _paintBackWalls(canvas, iso, isPalengke, s);
 
     // 4. Cutaway 8x8 floor slab
     _paintMarketFloor(canvas, iso, isPalengke, s);
 
-    // 5. Festive overhead banderitas across Palengke!
+    // 5. Layered parallax banderitas across Palengke!
     if (isPalengke) {
-      _paintBanderitas(canvas, iso, s);
+      _paintBanderitas(canvas, iso, s, depthLayer: 0);
     }
 
     // 6. Optional tap target ripple ring on floor
@@ -354,13 +354,15 @@ class OutingWorldPainter extends CustomPainter {
     final stations = OutingWorldCatalog.stationsFor(destination);
     final drawQueue = <({double depth, VoidCallback draw})>[];
 
-    for (final st in stations) {
+    for (var i = 0; i < stations.length; i++) {
+      final st = stations[i];
       drawQueue.add((
         depth: IsoMath.depthKey(st.gridX, st.gridY, bias: 0.05),
         draw: () => _paintStation(
           canvas,
           iso,
           st,
+          stationIndex: i,
           isPalengke: isPalengke,
           isActive: st.id == activeStationId,
           s: s,
@@ -391,28 +393,9 @@ class OutingWorldPainter extends CustomPainter {
       item.draw();
     }
 
-    // 8. Active greeting bubble on top of all booths & Mom (clamped horizontally!)
-    if (activeStationId != null) {
-      for (final st in stations) {
-        if (st.id == activeStationId && st.id != 'exit') {
-          final c = iso.gridToScreen(st.gridX, st.gridY);
-          final bubbleW = (st.greeting.length * 4.5 + 18).clamp(84.0, 128.0) * s;
-          final clampedX = c.dx.clamp(bubbleW * 0.5 + 8.0, size.width - bubbleW * 0.5 - 8.0);
-          final bubbleY = math.max(16.0, c.dy - 68 * s + math.sin(timeSeconds * 3.0) * 1.4 * s);
-          final bubbleC = Offset(clampedX, bubbleY);
-          final bRect = RRect.fromRectAndRadius(
-            Rect.fromCenter(center: bubbleC, width: bubbleW, height: 16.5 * s),
-            Radius.circular(8.5 * s),
-          );
-          canvas.drawRRect(bRect, Paint()..color = CozyPalette.cream);
-          canvas.drawRRect(
-            bRect,
-            CozyPalette.outlinePaint(strokeWidth: 1.0 * s, alpha: 0.5),
-          );
-          _drawLabel(canvas, st.greeting, bubbleC, 6.7 * s, CozyPalette.cocoaInk);
-          break;
-        }
-      }
+    // Foreground parallax banderitas string (subtle sway)
+    if (isPalengke) {
+      _paintBanderitas(canvas, iso, s, depthLayer: 1);
     }
   }
 
@@ -452,7 +435,6 @@ class OutingWorldPainter extends CustomPainter {
     );
 
     if (isPalengke) {
-      // Swaying tropical palm fronds peeking above left wall
       final sway = math.sin(timeSeconds * 1.4) * 3.5 * s;
       final base = Offset(top.dx - 78 * s, top.dy - h + 18 * s);
       for (var i = -2; i <= 1; i++) {
@@ -473,7 +455,6 @@ class OutingWorldPainter extends CustomPainter {
             ..strokeCap = StrokeCap.round,
         );
       }
-      // Friendly "PALENGKE" wooden banner sign lifted cleanly above back corner wall
       final signC = Offset(top.dx, top.dy - h - 16 * s);
       final signRect = RRect.fromRectAndRadius(
         Rect.fromCenter(center: signC, width: 108 * s, height: 22 * s),
@@ -483,7 +464,6 @@ class OutingWorldPainter extends CustomPainter {
       canvas.drawRRect(signRect, outline);
       _drawLabel(canvas, 'PALENGKE', signC, 10.5 * s, CozyPalette.cream);
     } else {
-      // Sunlit showroom arched windows on right & left walls
       for (final t in [2.2, 5.4]) {
         final p = iso.gridToScreen(t, 0.04, z: h * 0.48);
         canvas.drawRRect(
@@ -510,16 +490,15 @@ class OutingWorldPainter extends CustomPainter {
 
   void _paintMarketFloor(Canvas canvas, IsoMath iso, bool isPalengke, double s) {
     final thickness = iso.floorThickness;
-    final pBottom = iso.gridToScreen(marketGridSize.toDouble(), marketGridSize.toDouble());
+    final pBottom =
+        iso.gridToScreen(marketGridSize.toDouble(), marketGridSize.toDouble());
     final pLeft = iso.gridToScreen(0, marketGridSize.toDouble());
     final pRight = iso.gridToScreen(marketGridSize.toDouble(), 0);
 
-    final primary = isPalengke
-        ? const Color(0xFFF3E2CB)
-        : const Color(0xFFFAF5EE);
-    final secondary = isPalengke
-        ? const Color(0xFFE7CEB1)
-        : const Color(0xFFEDE4D8);
+    final primary =
+        isPalengke ? const Color(0xFFF3E2CB) : const Color(0xFFFAF5EE);
+    final secondary =
+        isPalengke ? const Color(0xFFE7CEB1) : const Color(0xFFEDE4D8);
 
     final leftSlab = Path()
       ..moveTo(pLeft.dx, pLeft.dy)
@@ -534,7 +513,10 @@ class OutingWorldPainter extends CustomPainter {
       ..lineTo(pRight.dx, pRight.dy + thickness)
       ..close();
     canvas.drawPath(leftSlab, Paint()..color = CozyPalette.darken(primary, 0.2));
-    canvas.drawPath(rightSlab, Paint()..color = CozyPalette.darken(primary, 0.28));
+    canvas.drawPath(
+      rightSlab,
+      Paint()..color = CozyPalette.darken(primary, 0.28),
+    );
 
     for (var gy = 0; gy < marketGridSize; gy++) {
       for (var gx = 0; gx < marketGridSize; gx++) {
@@ -561,14 +543,36 @@ class OutingWorldPainter extends CustomPainter {
     );
   }
 
-  void _paintBanderitas(Canvas canvas, IsoMath iso, double s) {
-    final p1 = iso.gridToScreen(0.2, 6.2, z: iso.wallHeight * 0.92);
-    final p2 = iso.gridToScreen(6.2, 0.2, z: iso.wallHeight * 0.92);
-    final mid = Offset((p1.dx + p2.dx) * 0.5, (p1.dy + p2.dy) * 0.5 + 16 * s);
+  void _paintBanderitas(
+    Canvas canvas,
+    IsoMath iso,
+    double s, {
+    required int depthLayer,
+  }) {
+    final parallaxShift =
+        math.sin(timeSeconds * (depthLayer == 0 ? 1.1 : 1.7)) *
+            (depthLayer == 0 ? 1.5 : 3.2) *
+            s;
+    final p1 = depthLayer == 0
+        ? iso.gridToScreen(0.15, 5.2, z: iso.wallHeight * 0.90)
+        : iso.gridToScreen(0.9, 0.25, z: iso.wallHeight * 1.12);
+    final p2 = depthLayer == 0
+        ? iso.gridToScreen(5.2, 0.15, z: iso.wallHeight * 0.90)
+        : iso.gridToScreen(7.4, 2.8, z: iso.wallHeight * 1.05);
+    final mid = Offset(
+      (p1.dx + p2.dx) * 0.5 + parallaxShift,
+      (p1.dy + p2.dy) * 0.5 + (depthLayer == 0 ? 16 : 12) * s,
+    );
     final rope = Path()
       ..moveTo(p1.dx, p1.dy)
       ..quadraticBezierTo(mid.dx, mid.dy, p2.dx, p2.dy);
-    canvas.drawPath(rope, CozyPalette.outlinePaint(strokeWidth: 0.9 * s, alpha: 0.42));
+    canvas.drawPath(
+      rope,
+      CozyPalette.outlinePaint(
+        strokeWidth: (depthLayer == 0 ? 0.85 : 0.7) * s,
+        alpha: depthLayer == 0 ? 0.42 : 0.28,
+      ),
+    );
 
     final colors = [
       CozyPalette.terracotta,
@@ -577,17 +581,29 @@ class OutingWorldPainter extends CustomPainter {
       CozyPalette.skyBlue,
       CozyPalette.blush,
     ];
-    for (var i = 1; i < 11; i++) {
-      final t = i / 11.0;
-      final x = (1 - t) * (1 - t) * p1.dx + 2 * (1 - t) * t * mid.dx + t * t * p2.dx;
-      final y = (1 - t) * (1 - t) * p1.dy + 2 * (1 - t) * t * mid.dy + t * t * p2.dy;
-      final sway = math.sin(timeSeconds * 2.4 + i) * 1.6 * s;
+    final count = depthLayer == 0 ? 11 : 8;
+    for (var i = 1; i < count; i++) {
+      final t = i / count;
+      final x =
+          (1 - t) * (1 - t) * p1.dx + 2 * (1 - t) * t * mid.dx + t * t * p2.dx;
+      final y =
+          (1 - t) * (1 - t) * p1.dy + 2 * (1 - t) * t * mid.dy + t * t * p2.dy;
+      final sway = math.sin(timeSeconds * (depthLayer == 0 ? 2.4 : 3.2) + i) *
+          (depthLayer == 0 ? 1.6 : 2.3) *
+          s;
+      final fh = (depthLayer == 0 ? 9.5 : 7.5) * s;
+      final fw = (depthLayer == 0 ? 4.4 : 3.6) * s;
       final flag = Path()
-        ..moveTo(x - 4.5 * s, y)
-        ..lineTo(x + 4.5 * s, y)
-        ..lineTo(x + sway, y + 9.5 * s)
+        ..moveTo(x - fw, y)
+        ..lineTo(x + fw, y)
+        ..lineTo(x + sway, y + fh)
         ..close();
-      canvas.drawPath(flag, Paint()..color = colors[i % colors.length].withValues(alpha: 0.9));
+      canvas.drawPath(
+        flag,
+        Paint()
+          ..color = colors[(i + depthLayer * 2) % colors.length]
+              .withValues(alpha: depthLayer == 0 ? 0.90 : 0.56),
+      );
     }
   }
 
@@ -595,6 +611,7 @@ class OutingWorldPainter extends CustomPainter {
     Canvas canvas,
     IsoMath iso,
     OutingStation st, {
+    required int stationIndex,
     required bool isPalengke,
     required bool isActive,
     required double s,
@@ -602,17 +619,16 @@ class OutingWorldPainter extends CustomPainter {
     final c = iso.gridToScreen(st.gridX, st.gridY);
     final outline = CozyPalette.outlinePaint(strokeWidth: 1.1 * s, alpha: 0.55);
 
-    // Soft glowing ring under active/targeted station
-    final pulse = 1.0 + math.sin(timeSeconds * 4.5) * 0.08;
+    final pulse = 1.0 + math.sin(timeSeconds * 4.5 + stationIndex) * 0.08;
     canvas.drawOval(
       Rect.fromCenter(
         center: c,
-        width: (isActive ? 74 : 58) * s * (isActive ? pulse : 1.0),
-        height: (isActive ? 38 : 28) * s * (isActive ? pulse : 1.0),
+        width: (isActive ? 70 : 54) * s * (isActive ? pulse : 1.0),
+        height: (isActive ? 35 : 26) * s * (isActive ? pulse : 1.0),
       ),
       Paint()
         ..color = (isActive ? CozyPalette.goldStar : st.awningColor)
-            .withValues(alpha: isActive ? 0.38 : 0.16),
+            .withValues(alpha: isActive ? 0.42 : 0.16),
     );
 
     if (st.id == 'exit') {
@@ -620,33 +636,42 @@ class OutingWorldPainter extends CustomPainter {
       return;
     }
 
-    // Compact isometric wooden counter booth (leaves wide open window for vendor!)
     final bx = st.gridX - 0.50;
     final by = st.gridY - 0.34;
     final left = iso.boxLeftFace(bx, by, 1.0, 0.68, 0, 12.5 * s);
     final right = iso.boxRightFace(bx, by, 1.0, 0.68, 0, 12.5 * s);
     final top = iso.boxTop(bx, by, 1.0, 0.68, 0, 12.5 * s);
-    final counterBase = isPalengke ? const Color(0xFFD7AD7F) : const Color(0xFFF3ECE2);
+    final counterBase =
+        isPalengke ? const Color(0xFFD7AD7F) : const Color(0xFFF3ECE2);
 
-    // Friendly waving vendor chibi clearly framed ABOVE the counter & BELOW the awning!
+    // Distinct Filipino vendor outfits & staggered waves!
     _paintMiniVendor(
       canvas,
       Offset(c.dx + 4 * s, c.dy - 11 * s),
       s,
+      stationId: st.id,
+      stationIndex: stationIndex,
       shirtColor: st.awningColor,
       outline: outline,
-      wave: true,
       excited: isActive,
     );
 
-    canvas.drawPath(left, Paint()..color = CozyPalette.darken(counterBase, 0.08));
+    canvas.drawPath(
+      left,
+      Paint()..color = CozyPalette.darken(counterBase, 0.08),
+    );
     canvas.drawPath(left, outline);
-    canvas.drawPath(right, Paint()..color = CozyPalette.darken(counterBase, 0.16));
+    canvas.drawPath(
+      right,
+      Paint()..color = CozyPalette.darken(counterBase, 0.16),
+    );
     canvas.drawPath(right, outline);
-    canvas.drawPath(top, Paint()..color = CozyPalette.lighten(counterBase, 0.05));
+    canvas.drawPath(
+      top,
+      Paint()..color = CozyPalette.lighten(counterBase, 0.05),
+    );
     canvas.drawPath(top, outline);
 
-    // Goods displayed on top of counter!
     _paintStationGoods(canvas, Offset(c.dx, c.dy - 14 * s), st, s, outline);
 
     // Support poles
@@ -656,10 +681,10 @@ class OutingWorldPainter extends CustomPainter {
     canvas.drawLine(pL, Offset(pL.dx, c.dy - 46 * s), poleP);
     canvas.drawLine(pR, Offset(pR.dx, c.dy - 46 * s), poleP);
 
-    // Striped cloth awning canopy perched cleanly above vendor head!
+    // Striped cloth awning canopy
     final awningTop = c.dy - 54 * s;
     final awningBot = c.dy - 44 * s;
-    final stripes = 5;
+    const stripes = 5;
     for (var i = 0; i < stripes; i++) {
       final t0 = i / stripes;
       final t1 = (i + 1) / stripes;
@@ -684,7 +709,18 @@ class OutingWorldPainter extends CustomPainter {
       outline,
     );
 
-    // Compact signboard pill nestled neatly across front counter apron (zero overlap!)
+    // Swaying hanging bags / garlic braids under Palengke awnings!
+    if (isPalengke) {
+      _paintHangingProps(
+        canvas,
+        Offset(c.dx - 20 * s, awningBot + 1 * s),
+        st.id,
+        stationIndex,
+        s,
+      );
+    }
+
+    // Compact signboard pill nestled neatly across front counter apron
     final shortTitle = _shortPillLabel(st);
     final labelC = Offset(c.dx, c.dy + 6 * s);
     final labelW = (shortTitle.length * 5.2 + 16).clamp(44.0, 74.0) * s;
@@ -695,16 +731,76 @@ class OutingWorldPainter extends CustomPainter {
     canvas.drawRRect(
       pill,
       Paint()
-        ..color = isActive ? CozyPalette.butterYellow : CozyPalette.cardSurface.withValues(alpha: 0.96),
+        ..color = isActive
+            ? CozyPalette.butterYellow
+            : CozyPalette.cardSurface.withValues(alpha: 0.96),
     );
     canvas.drawRRect(
       pill,
       Paint()
-        ..color = isActive ? CozyPalette.terracotta : CozyPalette.cocoaInk.withValues(alpha: 0.45)
+        ..color = isActive
+            ? CozyPalette.terracotta
+            : CozyPalette.cocoaInk.withValues(alpha: 0.45)
         ..style = PaintingStyle.stroke
         ..strokeWidth = (isActive ? 1.6 : 0.9) * s,
     );
     _drawLabel(canvas, shortTitle, labelC, 7.2 * s, CozyPalette.cocoaInk);
+  }
+
+  void _paintHangingProps(
+    Canvas canvas,
+    Offset anchor,
+    String stationId,
+    int idx,
+    double s,
+  ) {
+    final sway = math.sin(timeSeconds * 2.1 + idx * 1.4) * 0.14;
+    canvas.save();
+    canvas.translate(anchor.dx, anchor.dy);
+    canvas.rotate(sway);
+
+    if (stationId == 'veggie' || stationId == 'meat') {
+      // Braided garlic / onions string
+      canvas.drawLine(
+        Offset.zero,
+        Offset(0, 12 * s),
+        CozyPalette.outlinePaint(strokeWidth: 0.9 * s, alpha: 0.55),
+      );
+      for (var i = 0; i < 3; i++) {
+        canvas.drawCircle(
+          Offset((i.isEven ? -1.4 : 1.4) * s, (4.5 + i * 3.5) * s),
+          2.1 * s,
+          Paint()
+            ..color = stationId == 'veggie'
+                ? const Color(0xFFF3E6C8)
+                : const Color(0xFFE7B6C0),
+        );
+      }
+    } else {
+      // Hanging pastel eco-bag / plastic sando bag
+      canvas.drawLine(
+        Offset.zero,
+        Offset(0, 5 * s),
+        CozyPalette.outlinePaint(strokeWidth: 0.8 * s, alpha: 0.5),
+      );
+      final bagCol = switch (stationId) {
+        'fruit' => CozyPalette.butterYellow,
+        'fish' => const Color(0xFFD5EFFA),
+        _ => CozyPalette.peach,
+      };
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: Offset(0, 9.5 * s),
+            width: 6.5 * s,
+            height: 8.5 * s,
+          ),
+          Radius.circular(1.8 * s),
+        ),
+        Paint()..color = bagCol.withValues(alpha: 0.9),
+      );
+    }
+    canvas.restore();
   }
 
   String _shortPillLabel(OutingStation st) {
@@ -741,104 +837,275 @@ class OutingWorldPainter extends CustomPainter {
   ) {
     switch (st.iconKey) {
       case 'fruit':
-        // Woven bilao baskets filled with mangga, saba & kalamansi
+        // Woven bilao baskets filled with mangga, saba & kalabasa
         canvas.drawOval(
-          Rect.fromCenter(center: Offset(center.dx - 10 * s, center.dy), width: 16 * s, height: 8 * s),
+          Rect.fromCenter(
+            center: Offset(center.dx - 10 * s, center.dy),
+            width: 16 * s,
+            height: 8 * s,
+          ),
           Paint()..color = CozyPalette.honeyWood,
         );
         for (final dx in [-13 * s, -9 * s, -6 * s]) {
-          canvas.drawCircle(Offset(center.dx + dx, center.dy - 2.5 * s), 3.0 * s, Paint()..color = CozyPalette.goldStar);
+          canvas.drawCircle(
+            Offset(center.dx + dx, center.dy - 2.5 * s),
+            3.0 * s,
+            Paint()..color = CozyPalette.goldStar,
+          );
         }
         canvas.drawOval(
-          Rect.fromCenter(center: Offset(center.dx + 10 * s, center.dy + 1 * s), width: 16 * s, height: 8 * s),
+          Rect.fromCenter(
+            center: Offset(center.dx + 10 * s, center.dy + 1 * s),
+            width: 16 * s,
+            height: 8 * s,
+          ),
           Paint()..color = CozyPalette.honeyWood,
         );
-        for (final dx in [7 * s, 11 * s]) {
-          canvas.drawCircle(Offset(center.dx + dx, center.dy - 1.5 * s), 2.5 * s, Paint()..color = CozyPalette.leafGreen);
-        }
+        canvas.drawCircle(
+          Offset(center.dx + 7 * s, center.dy - 1.5 * s),
+          2.8 * s,
+          Paint()..color = CozyPalette.terracotta,
+        );
+        canvas.drawCircle(
+          Offset(center.dx + 12 * s, center.dy - 1.8 * s),
+          2.7 * s,
+          Paint()..color = const Color(0xFFE7A14D),
+        );
       case 'veggie':
-        // Green veggie crates: malunggay, sayote & purple talong!
-        for (final (dx, col) in [(-11 * s, CozyPalette.leafGreen), (0.0, const Color(0xFF9AC98E)), (11 * s, const Color(0xFF9B72A9))]) {
+        // Green veggie crates: malunggay, sayote & kangkong
+        for (final (dx, col) in [
+          (-11 * s, CozyPalette.leafGreen),
+          (0.0, const Color(0xFF9AC98E)),
+          (11 * s, const Color(0xFF5D9E68)),
+        ]) {
           canvas.drawRRect(
-            RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + dx, center.dy), width: 10 * s, height: 6.5 * s), Radius.circular(1.8 * s)),
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(
+                center: Offset(center.dx + dx, center.dy),
+                width: 10 * s,
+                height: 6.5 * s,
+              ),
+              Radius.circular(1.8 * s),
+            ),
             Paint()..color = CozyPalette.honeyWood,
           );
-          canvas.drawCircle(Offset(center.dx + dx, center.dy - 3 * s), 3.8 * s, Paint()..color = col);
+          canvas.drawCircle(
+            Offset(center.dx + dx, center.dy - 3 * s),
+            3.8 * s,
+            Paint()..color = col,
+          );
         }
       case 'fish':
-        // Iced fish trays glistening with bangus, salmon & hipon
+        // Iced fish trays glistening with twinkling ice glints!
         canvas.drawOval(
           Rect.fromCenter(center: center, width: 32 * s, height: 11 * s),
           Paint()..color = const Color(0xFFE3F5FC),
         );
-        canvas.drawOval(Rect.fromCenter(center: Offset(center.dx - 7 * s, center.dy - 1 * s), width: 11 * s, height: 4.5 * s), Paint()..color = const Color(0xFF9CB4C7));
-        canvas.drawOval(Rect.fromCenter(center: Offset(center.dx + 6 * s, center.dy - 0.5 * s), width: 10 * s, height: 4.5 * s), Paint()..color = const Color(0xFFF2A08D));
-        canvas.drawCircle(Offset(center.dx + 1 * s, center.dy + 2 * s), 1.6 * s, Paint()..color = Colors.white);
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(center.dx - 7 * s, center.dy - 1 * s),
+            width: 11 * s,
+            height: 4.5 * s,
+          ),
+          Paint()..color = const Color(0xFF9CB4C7),
+        );
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(center.dx + 6 * s, center.dy - 0.5 * s),
+            width: 10 * s,
+            height: 4.5 * s,
+          ),
+          Paint()..color = const Color(0xFFF2A08D),
+        );
+        // Twinkling ice glints
+        for (var i = 0; i < 3; i++) {
+          final glint =
+              (0.5 + 0.5 * math.sin(timeSeconds * 4.8 + i * 2.1)).clamp(0.0, 1.0);
+          final gx = center.dx - 9 * s + i * 9 * s;
+          final gy = center.dy + (i.isEven ? 1.5 : -2.2) * s;
+          _paintGlint(
+            canvas,
+            Offset(gx, gy),
+            (2.0 + glint * 2.2) * s,
+            Colors.white.withValues(alpha: 0.55 + glint * 0.45),
+          );
+        }
       case 'meat':
-        // Clean butcher tray + hanging cute scale
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: center, width: 26 * s, height: 8 * s), Radius.circular(2.5 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: center, width: 26 * s, height: 8 * s),
+            Radius.circular(2.5 * s),
+          ),
           Paint()..color = CozyPalette.cream,
         );
-        canvas.drawOval(Rect.fromCenter(center: Offset(center.dx - 5 * s, center.dy - 2 * s), width: 9 * s, height: 5 * s), Paint()..color = const Color(0xFFE7999F));
-        canvas.drawOval(Rect.fromCenter(center: Offset(center.dx + 6 * s, center.dy - 2 * s), width: 9 * s, height: 5 * s), Paint()..color = const Color(0xFFF0C3A4));
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(center.dx - 5 * s, center.dy - 2 * s),
+            width: 9 * s,
+            height: 5 * s,
+          ),
+          Paint()..color = const Color(0xFFE7999F),
+        );
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(center.dx + 6 * s, center.dy - 2 * s),
+            width: 9 * s,
+            height: 5 * s,
+          ),
+          Paint()..color = const Color(0xFFF0C3A4),
+        );
       case 'racks':
-        // Rice sack, eggs carton & pastel milk boxes
+        // Rice sack, eggs tray & pastel milk box
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx - 10 * s, center.dy - 4 * s), width: 11 * s, height: 11 * s), Radius.circular(3 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx - 11 * s, center.dy - 4 * s),
+              width: 10 * s,
+              height: 11 * s,
+            ),
+            Radius.circular(3 * s),
+          ),
           Paint()..color = const Color(0xFFF5EBDC),
         );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + 4 * s, center.dy - 4 * s), width: 7.5 * s, height: 12 * s), Radius.circular(1.5 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx, center.dy - 2 * s),
+              width: 9 * s,
+              height: 5.5 * s,
+            ),
+            Radius.circular(1.5 * s),
+          ),
+          Paint()..color = const Color(0xFFFFF3DC),
+        );
+        canvas.drawCircle(
+          Offset(center.dx - 2 * s, center.dy - 3.5 * s),
+          1.7 * s,
+          Paint()..color = const Color(0xFFEBC897),
+        );
+        canvas.drawCircle(
+          Offset(center.dx + 2 * s, center.dy - 3.5 * s),
+          1.7 * s,
+          Paint()..color = const Color(0xFFEBC897),
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx + 11 * s, center.dy - 4 * s),
+              width: 7.5 * s,
+              height: 12 * s,
+            ),
+            Radius.circular(1.5 * s),
+          ),
           Paint()..color = CozyPalette.skyBlue,
         );
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + 12 * s, center.dy - 2.5 * s), width: 7.5 * s, height: 9 * s), Radius.circular(1.5 * s)),
-          Paint()..color = CozyPalette.peach,
-        );
       case 'kitchen':
-        // Rice cooker + blender + air fryer mini display
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx - 11 * s, center.dy - 4 * s), width: 10 * s, height: 9 * s), Radius.circular(3 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx - 11 * s, center.dy - 4 * s),
+              width: 10 * s,
+              height: 9 * s,
+            ),
+            Radius.circular(3 * s),
+          ),
           Paint()..color = CozyPalette.cream,
         );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + 1 * s, center.dy - 6 * s), width: 7 * s, height: 12 * s), Radius.circular(2 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx + 1 * s, center.dy - 6 * s),
+              width: 7 * s,
+              height: 12 * s,
+            ),
+            Radius.circular(2 * s),
+          ),
           Paint()..color = CozyPalette.mint,
         );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + 12 * s, center.dy - 5 * s), width: 9 * s, height: 11 * s), Radius.circular(3 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx + 12 * s, center.dy - 5 * s),
+              width: 9 * s,
+              height: 11 * s,
+            ),
+            Radius.circular(3 * s),
+          ),
           Paint()..color = CozyPalette.blush,
         );
       case 'laundry':
-        // Miniature pastel washer portholes
         for (final dx in [-9 * s, 9 * s]) {
           canvas.drawRRect(
-            RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + dx, center.dy - 5 * s), width: 13 * s, height: 13 * s), Radius.circular(2.5 * s)),
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(
+                center: Offset(center.dx + dx, center.dy - 5 * s),
+                width: 13 * s,
+                height: 13 * s,
+              ),
+              Radius.circular(2.5 * s),
+            ),
             Paint()..color = CozyPalette.cream,
           );
-          canvas.drawCircle(Offset(center.dx + dx, center.dy - 4 * s), 4.2 * s, Paint()..color = CozyPalette.skyBlue);
+          canvas.drawCircle(
+            Offset(center.dx + dx, center.dy - 4 * s),
+            4.2 * s,
+            Paint()..color = CozyPalette.skyBlue,
+          );
         }
       case 'tech':
-        // Glowing Cozy Laptop display
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx, center.dy - 6 * s), width: 16 * s, height: 11 * s), Radius.circular(2.0 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx, center.dy - 6 * s),
+              width: 16 * s,
+              height: 11 * s,
+            ),
+            Radius.circular(2.0 * s),
+          ),
           Paint()..color = CozyPalette.blush,
         );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx, center.dy - 6 * s), width: 12 * s, height: 7.5 * s), Radius.circular(1.2 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx, center.dy - 6 * s),
+              width: 12 * s,
+              height: 7.5 * s,
+            ),
+            Radius.circular(1.2 * s),
+          ),
           Paint()..color = const Color(0xFFFFF6DC),
         );
       case 'decor':
-        // Glowing amber table lamp + potted plant
-        canvas.drawCircle(Offset(center.dx - 8 * s, center.dy - 6 * s), 6.0 * s, Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.45));
+        canvas.drawCircle(
+          Offset(center.dx - 8 * s, center.dy - 6 * s),
+          6.0 * s,
+          Paint()..color = CozyPalette.warmAmber.withValues(alpha: 0.45),
+        );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx - 8 * s, center.dy - 5 * s), width: 9 * s, height: 7 * s), Radius.circular(2 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx - 8 * s, center.dy - 5 * s),
+              width: 9 * s,
+              height: 7 * s,
+            ),
+            Radius.circular(2 * s),
+          ),
           Paint()..color = CozyPalette.butterYellow,
         );
-        canvas.drawCircle(Offset(center.dx + 9 * s, center.dy - 6 * s), 5.5 * s, Paint()..color = CozyPalette.leafGreen);
+        canvas.drawCircle(
+          Offset(center.dx + 9 * s, center.dy - 6 * s),
+          5.5 * s,
+          Paint()..color = CozyPalette.leafGreen,
+        );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(center.dx + 9 * s, center.dy - 1 * s), width: 7 * s, height: 5 * s), Radius.circular(1.5 * s)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(center.dx + 9 * s, center.dy - 1 * s),
+              width: 7 * s,
+              height: 5 * s,
+            ),
+            Radius.circular(1.5 * s),
+          ),
           Paint()..color = CozyPalette.terracotta,
         );
       default:
@@ -846,66 +1113,181 @@ class OutingWorldPainter extends CustomPainter {
     }
   }
 
+  void _paintGlint(Canvas canvas, Offset c, double r, Color color) {
+    final p = Path()
+      ..moveTo(c.dx, c.dy - r)
+      ..quadraticBezierTo(c.dx + r * 0.2, c.dy - r * 0.2, c.dx + r, c.dy)
+      ..quadraticBezierTo(c.dx + r * 0.2, c.dy + r * 0.2, c.dx, c.dy + r)
+      ..quadraticBezierTo(c.dx - r * 0.2, c.dy + r * 0.2, c.dx - r, c.dy)
+      ..quadraticBezierTo(c.dx - r * 0.2, c.dy - r * 0.2, c.dx, c.dy - r)
+      ..close();
+    canvas.drawPath(p, Paint()..color = color);
+  }
+
   void _paintMiniVendor(
     Canvas canvas,
     Offset footCenter,
     double s, {
+    required String stationId,
+    required int stationIndex,
     required Color shirtColor,
     required Paint outline,
-    required bool wave,
     bool excited = false,
   }) {
-    final bob = math.sin(timeSeconds * 3.0 + footCenter.dx * 0.04) * 1.0 * s;
+    final phaseOffset = stationIndex * 1.35;
+    final bob = math.sin(timeSeconds * 3.0 + phaseOffset) * 1.0 * s;
     final hc = Offset(footCenter.dx, footCenter.dy - 17.5 * s + bob);
-    // Shirt torso right behind counter top
+
+    final (skinCol, apronCol, hatKind) = switch (stationId) {
+      'fruit' => (const Color(0xFFF3CEB3), CozyPalette.butterYellow, 'bandana'),
+      'veggie' => (const Color(0xFFEAC0A0), CozyPalette.cream, 'salakot'),
+      'fish' => (const Color(0xFFE2B492), const Color(0xFFCDE9F4), 'cap'),
+      'meat' => (const Color(0xFFEABDA0), CozyPalette.cardSurface, 'apron'),
+      'racks' => (const Color(0xFFF3CEB3), const Color(0xFFFCE2BF), 'bun'),
+      'kitchen' => (const Color(0xFFF4CEB2), CozyPalette.mint, 'bun'),
+      'laundry' => (const Color(0xFFE8BC9A), CozyPalette.cream, 'cap'),
+      'tech' => (const Color(0xFFF7D5BC), const Color(0xFFEFE8FA), 'bun'),
+      _ => (const Color(0xFFF0C7A8), CozyPalette.butterYellow, 'bandana'),
+    };
+
+    // Shirt torso
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(footCenter.dx, footCenter.dy - 6.5 * s + bob), width: 13.5 * s, height: 11.5 * s),
+        Rect.fromCenter(
+          center: Offset(footCenter.dx, footCenter.dy - 6.5 * s + bob),
+          width: 13.5 * s,
+          height: 11.5 * s,
+        ),
         Radius.circular(4.5 * s),
       ),
       Paint()..color = CozyPalette.lighten(shirtColor, 0.12),
     );
-    // Cheerful waving hand raised cleanly inside the stall window!
-    if (wave) {
-      final w = math.sin(timeSeconds * (excited ? 11.0 : 4.2)) * (excited ? 3.2 : 1.6) * s;
-      canvas.drawLine(
-        Offset(footCenter.dx + 6.0 * s, footCenter.dy - 10.0 * s + bob),
-        Offset(footCenter.dx + 11.5 * s, footCenter.dy - 17.5 * s + w),
-        Paint()
-          ..color = CozyPalette.lighten(shirtColor, 0.12)
-          ..strokeWidth = 3.2 * s
-          ..strokeCap = StrokeCap.round,
-      );
-      canvas.drawCircle(
-        Offset(footCenter.dx + 11.5 * s, footCenter.dy - 18.0 * s + w),
-        2.3 * s,
-        Paint()..color = const Color(0xFFF3CEB3),
-      );
-    }
-    // Cute chibi head + dark hair + glossy eyes + rosy cheeks + smile
-    canvas.drawCircle(hc, 6.8 * s, Paint()..color = const Color(0xFFF3CEB3));
+    // Distinct Filipino apron bib
+    canvas.drawRect(
+      Rect.fromCenter(
+        center: Offset(footCenter.dx, footCenter.dy - 4.5 * s + bob),
+        width: 8.5 * s,
+        height: 8.5 * s,
+      ),
+      Paint()..color = apronCol.withValues(alpha: 0.92),
+    );
+
+    // Staggered friendly waving hand!
+    final w = math.sin(
+          timeSeconds * (excited ? 10.0 : 3.8) + phaseOffset,
+        ) *
+        (excited ? 3.2 : 1.7) *
+        s;
+    canvas.drawLine(
+      Offset(footCenter.dx + 6.0 * s, footCenter.dy - 10.0 * s + bob),
+      Offset(footCenter.dx + 11.5 * s, footCenter.dy - 17.5 * s + w),
+      Paint()
+        ..color = CozyPalette.lighten(shirtColor, 0.12)
+        ..strokeWidth = 3.2 * s
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawCircle(
+      Offset(footCenter.dx + 11.5 * s, footCenter.dy - 18.0 * s + w),
+      2.3 * s,
+      Paint()..color = skinCol,
+    );
+
+    // Chibi head
+    canvas.drawCircle(hc, 6.8 * s, Paint()..color = skinCol);
     canvas.drawCircle(hc, 6.8 * s, outline);
+
+    // Distinct hair / headwear
     canvas.drawArc(
-      Rect.fromCenter(center: Offset(hc.dx, hc.dy - 1.2 * s), width: 13.8 * s, height: 11.6 * s),
+      Rect.fromCenter(
+        center: Offset(hc.dx, hc.dy - 1.2 * s),
+        width: 13.8 * s,
+        height: 11.6 * s,
+      ),
       math.pi * 0.94,
       math.pi * 1.12,
       true,
       Paint()..color = const Color(0xFF4C342B),
     );
-    canvas.drawCircle(Offset(hc.dx - 2.3 * s, hc.dy + 0.9 * s), 1.15 * s, Paint()..color = CozyPalette.cocoaInk);
-    canvas.drawCircle(Offset(hc.dx + 2.3 * s, hc.dy + 0.9 * s), 1.15 * s, Paint()..color = CozyPalette.cocoaInk);
-    canvas.drawCircle(Offset(hc.dx - 2.6 * s, hc.dy + 0.5 * s), 0.42 * s, Paint()..color = Colors.white);
-    canvas.drawCircle(Offset(hc.dx + 2.0 * s, hc.dy + 0.5 * s), 0.42 * s, Paint()..color = Colors.white);
+    if (hatKind == 'bun') {
+      canvas.drawCircle(
+        Offset(hc.dx, hc.dy - 8.0 * s),
+        3.1 * s,
+        Paint()..color = const Color(0xFF4C342B),
+      );
+    } else if (hatKind == 'bandana') {
+      canvas.drawRect(
+        Rect.fromCenter(
+          center: Offset(hc.dx, hc.dy - 4.0 * s),
+          width: 13.4 * s,
+          height: 3.0 * s,
+        ),
+        Paint()..color = CozyPalette.terracotta,
+      );
+    } else if (hatKind == 'cap') {
+      canvas.drawArc(
+        Rect.fromCenter(
+          center: Offset(hc.dx, hc.dy - 3.0 * s),
+          width: 14.5 * s,
+          height: 9.0 * s,
+        ),
+        math.pi,
+        math.pi,
+        true,
+        Paint()..color = const Color(0xFF4A7D9B),
+      );
+    } else if (hatKind == 'salakot') {
+      final hat = Path()
+        ..moveTo(hc.dx - 11 * s, hc.dy - 3.5 * s)
+        ..lineTo(hc.dx, hc.dy - 11.5 * s)
+        ..lineTo(hc.dx + 11 * s, hc.dy - 3.5 * s)
+        ..close();
+      canvas.drawPath(hat, Paint()..color = const Color(0xFFE5C487));
+      canvas.drawPath(hat, outline);
+    }
+
+    // Eyes, cheeks & smile
+    canvas.drawCircle(
+      Offset(hc.dx - 2.3 * s, hc.dy + 0.9 * s),
+      1.15 * s,
+      Paint()..color = CozyPalette.cocoaInk,
+    );
+    canvas.drawCircle(
+      Offset(hc.dx + 2.3 * s, hc.dy + 0.9 * s),
+      1.15 * s,
+      Paint()..color = CozyPalette.cocoaInk,
+    );
+    canvas.drawCircle(
+      Offset(hc.dx - 2.6 * s, hc.dy + 0.5 * s),
+      0.42 * s,
+      Paint()..color = Colors.white,
+    );
+    canvas.drawCircle(
+      Offset(hc.dx + 2.0 * s, hc.dy + 0.5 * s),
+      0.42 * s,
+      Paint()..color = Colors.white,
+    );
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(hc.dx - 3.8 * s, hc.dy + 2.6 * s), width: 2.2 * s, height: 1.3 * s),
+      Rect.fromCenter(
+        center: Offset(hc.dx - 3.8 * s, hc.dy + 2.6 * s),
+        width: 2.2 * s,
+        height: 1.3 * s,
+      ),
       Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.42),
     );
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(hc.dx + 3.8 * s, hc.dy + 2.6 * s), width: 2.2 * s, height: 1.3 * s),
+      Rect.fromCenter(
+        center: Offset(hc.dx + 3.8 * s, hc.dy + 2.6 * s),
+        width: 2.2 * s,
+        height: 1.3 * s,
+      ),
       Paint()..color = CozyPalette.roseHeart.withValues(alpha: 0.42),
     );
     canvas.drawArc(
-      Rect.fromCenter(center: Offset(hc.dx, hc.dy + 2.7 * s), width: 3.0 * s, height: 2.0 * s),
+      Rect.fromCenter(
+        center: Offset(hc.dx, hc.dy + 2.7 * s),
+        width: 3.0 * s,
+        height: 2.0 * s,
+      ),
       0.15,
       math.pi - 0.3,
       false,
@@ -921,27 +1303,70 @@ class OutingWorldPainter extends CustomPainter {
     double s,
     Paint outline,
   ) {
-    final archP = Paint()
-      ..color = st.awningColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5.6 * s
+    // Grounded wooden exit signpost archway (no stray floating semicircle!)
+    final postPaint = Paint()
+      ..color = const Color(0xFF9E7452)
+      ..strokeWidth = 4.2 * s
       ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      Offset(c.dx - 17 * s, c.dy),
+      Offset(c.dx - 17 * s, c.dy - 18 * s),
+      postPaint,
+    );
+    canvas.drawLine(
+      Offset(c.dx + 17 * s, c.dy),
+      Offset(c.dx + 17 * s, c.dy - 18 * s),
+      postPaint,
+    );
     canvas.drawArc(
-      Rect.fromCenter(center: Offset(c.dx, c.dy - 10 * s), width: 44 * s, height: 48 * s),
+      Rect.fromCenter(
+        center: Offset(c.dx, c.dy - 16 * s),
+        width: 36 * s,
+        height: 24 * s,
+      ),
       math.pi,
       math.pi,
       false,
-      archP,
+      Paint()
+        ..color = st.awningColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.8 * s
+        ..strokeCap = StrokeCap.round,
     );
-    // Clean "Go Home" pill placed BELOW the arch bases so the full arch shines!
+
+    // Clean pill with crisp vector house icon (never tofu emoji!).
     final pillC = Offset(c.dx, c.dy + 4 * s);
     final pill = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: pillC, width: 72 * s, height: 16 * s),
+      Rect.fromCenter(center: pillC, width: 68 * s, height: 16 * s),
       const Radius.circular(999),
     );
-    canvas.drawRRect(pill, Paint()..color = isActive ? CozyPalette.butterYellow : CozyPalette.cream);
+    canvas.drawRRect(
+      pill,
+      Paint()..color = isActive ? CozyPalette.butterYellow : CozyPalette.cream,
+    );
     canvas.drawRRect(pill, outline);
-    _drawLabel(canvas, '🏡 ${st.title}', pillC, 7.6 * s, CozyPalette.cocoaInk);
+
+    // Vector house icon on left side of pill
+    final hx = pillC.dx - 21 * s;
+    final hy = pillC.dy + 0.5 * s;
+    final roof = Path()
+      ..moveTo(hx - 4.5 * s, hy - 0.5 * s)
+      ..lineTo(hx, hy - 4.8 * s)
+      ..lineTo(hx + 4.5 * s, hy - 0.5 * s)
+      ..close();
+    canvas.drawPath(roof, Paint()..color = CozyPalette.terracotta);
+    canvas.drawRect(
+      Rect.fromLTWH(hx - 3.2 * s, hy - 0.5 * s, 6.4 * s, 4.5 * s),
+      Paint()..color = CozyPalette.sage,
+    );
+
+    _drawLabel(
+      canvas,
+      st.title,
+      Offset(pillC.dx + 5.5 * s, pillC.dy),
+      7.4 * s,
+      CozyPalette.cocoaInk,
+    );
   }
 
   void _drawLabel(
@@ -963,7 +1388,10 @@ class OutingWorldPainter extends CustomPainter {
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.center,
     )..layout(maxWidth: 150);
-    tp.paint(canvas, Offset(center.dx - tp.width * 0.5, center.dy - tp.height * 0.5));
+    tp.paint(
+      canvas,
+      Offset(center.dx - tp.width * 0.5, center.dy - tp.height * 0.5),
+    );
   }
 
   @override
@@ -973,6 +1401,7 @@ class OutingWorldPainter extends CustomPainter {
         oldDelegate.momY != momY ||
         oldDelegate.momFacingLeft != momFacingLeft ||
         oldDelegate.momWalking != momWalking ||
+        oldDelegate.momOutfitColorHex != momOutfitColorHex ||
         oldDelegate.activeStationId != activeStationId ||
         oldDelegate.timeSeconds != timeSeconds ||
         oldDelegate.targetTile != targetTile;
@@ -987,6 +1416,7 @@ class TravelScenePainter extends CustomPainter {
     required this.progress,
     required this.timeSeconds,
     required this.momOutfitColorHex,
+    this.toddlerName = 'Milo',
     this.returningHome = false,
   });
 
@@ -994,6 +1424,7 @@ class TravelScenePainter extends CustomPainter {
   final double progress;
   final double timeSeconds;
   final String momOutfitColorHex;
+  final String toddlerName;
   final bool returningHome;
 
   @override
@@ -1036,8 +1467,14 @@ class TravelScenePainter extends CustomPainter {
     for (var i = 0; i < 3; i++) {
       final cx = ((i * w * 0.42 - scroll * 0.16) % (w + 120)) - 40;
       final cy = h * (0.16 + (i % 2) * 0.10);
-      canvas.drawOval(Rect.fromCenter(center: Offset(cx, cy), width: 64, height: 22), Paint()..color = Colors.white.withValues(alpha: 0.85));
-      canvas.drawOval(Rect.fromCenter(center: Offset(cx + 18, cy + 5), width: 42, height: 18), Paint()..color = Colors.white.withValues(alpha: 0.78));
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(cx, cy), width: 64, height: 22),
+        Paint()..color = Colors.white.withValues(alpha: 0.85),
+      );
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(cx + 18, cy + 5), width: 42, height: 18),
+        Paint()..color = Colors.white.withValues(alpha: 0.78),
+      );
     }
 
     // 2. Soft distant hills
@@ -1051,7 +1488,7 @@ class TravelScenePainter extends CustomPainter {
       ..close();
     canvas.drawPath(hills, Paint()..color = const Color(0xFFCDE1C3));
 
-    // 3. Scrolling pastel '90s Filipino Capiz houses, sari-sari store & trees!
+    // 3. Scrolling pastel '90s Filipino Capiz houses & trees
     final roadTop = h * 0.68;
     const itemSpan = 165.0;
     final houseColors = [
@@ -1065,7 +1502,6 @@ class TravelScenePainter extends CustomPainter {
       final idx = ((i + (scroll / itemSpan).floor()) % 4 + 4) % 4;
       final baseX = rawX;
 
-      // Swaying palm/malunggay tree between houses
       final sway = math.sin(timeSeconds * 1.8 + idx) * 4.0;
       final treeX = baseX - 24;
       canvas.drawLine(
@@ -1076,15 +1512,25 @@ class TravelScenePainter extends CustomPainter {
           ..strokeWidth = 6
           ..strokeCap = StrokeCap.round,
       );
-      canvas.drawCircle(Offset(treeX + sway - 10, roadTop - 60), 14, Paint()..color = CozyPalette.leafGreen);
-      canvas.drawCircle(Offset(treeX + sway + 10, roadTop - 62), 13, Paint()..color = const Color(0xFF84BA84));
-      canvas.drawCircle(Offset(treeX + sway, roadTop - 72), 14, Paint()..color = const Color(0xFF96C78F));
+      canvas.drawCircle(
+        Offset(treeX + sway - 10, roadTop - 60),
+        14,
+        Paint()..color = CozyPalette.leafGreen,
+      );
+      canvas.drawCircle(
+        Offset(treeX + sway + 10, roadTop - 62),
+        13,
+        Paint()..color = const Color(0xFF84BA84),
+      );
+      canvas.drawCircle(
+        Offset(treeX + sway, roadTop - 72),
+        14,
+        Paint()..color = const Color(0xFF96C78F),
+      );
 
-      // Charming Capiz house silhouette (every 3rd house has a sari-sari awning!)
       final houseRect = Rect.fromLTWH(baseX, roadTop - 66, 94, 66);
       canvas.drawRect(houseRect, Paint()..color = houseColors[idx]);
       canvas.drawRect(houseRect, outline);
-      // Terracotta roof gable
       final roof = Path()
         ..moveTo(baseX - 10, roadTop - 64)
         ..lineTo(baseX + 47, roadTop - 98)
@@ -1092,16 +1538,23 @@ class TravelScenePainter extends CustomPainter {
         ..close();
       canvas.drawPath(
         roof,
-        Paint()..color = idx.isEven ? CozyPalette.terracotta : CozyPalette.honeyWood,
+        Paint()
+          ..color = idx.isEven ? CozyPalette.terracotta : CozyPalette.honeyWood,
       );
       canvas.drawPath(roof, outline);
-      // Capiz window panes
       final win = Rect.fromLTWH(baseX + 14, roadTop - 48, 28, 22);
       canvas.drawRect(win, Paint()..color = const Color(0xFFFFF5D4));
       canvas.drawRect(win, outline);
-      canvas.drawLine(Offset(win.center.dx, win.top), Offset(win.center.dx, win.bottom), outline);
-      canvas.drawLine(Offset(win.left, win.center.dy), Offset(win.right, win.center.dy), outline);
-      // Door / Sari-sari awning
+      canvas.drawLine(
+        Offset(win.center.dx, win.top),
+        Offset(win.center.dx, win.bottom),
+        outline,
+      );
+      canvas.drawLine(
+        Offset(win.left, win.center.dy),
+        Offset(win.right, win.center.dy),
+        outline,
+      );
       if (idx == 2) {
         canvas.drawRect(
           Rect.fromLTWH(baseX + 48, roadTop - 48, 36, 10),
@@ -1128,23 +1581,30 @@ class TravelScenePainter extends CustomPainter {
       Rect.fromLTWH(0, roadTop + 18, w, h - roadTop),
       Paint()..color = const Color(0xFFD5C9BC),
     );
-    // Dashed lane line
     for (var i = -1; i < (w / 60).ceil() + 2; i++) {
       final lx = i * 60.0 - (scroll * 1.1 % 60.0);
       canvas.drawRRect(
-        RRect.fromRectAndRadius(Rect.fromLTWH(lx, roadTop + 42, 30, 5), const Radius.circular(3)),
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(lx, roadTop + 42, 30, 5),
+          const Radius.circular(3),
+        ),
         Paint()..color = CozyPalette.cream.withValues(alpha: 0.72),
       );
     }
 
-    // 5. Passing cute pastel Jeepney silhouette behind/beside Mom!
+    // 5. Passing pastel Jeepney with spinning wheels & exhaust puffs!
     final jeepBounce = math.sin(timeSeconds * 11.0) * 1.5;
     final jeepX = returningHome
         ? w * (0.85 - progress * 0.72)
         : w * (0.12 + progress * 0.72);
-    _paintPastelJeepney(canvas, Offset(jeepX, roadTop + 52 + jeepBounce), returningHome, outline);
+    _paintPastelJeepney(
+      canvas,
+      Offset(jeepX, roadTop + 52 + jeepBounce),
+      returningHome,
+      outline,
+    );
 
-    // 6. Walking happy chibi Mom with her woven bayong on the sidewalk!
+    // 6. Walking happy chibi Mom with her woven bayong
     final momScreenX = w * 0.50;
     final momScreenY = roadTop + 14;
     CharacterPainter.paintMom(
@@ -1156,10 +1616,10 @@ class TravelScenePainter extends CustomPainter {
       pose: CharacterPose.carryingBayong,
       facingLeft: returningHome,
       speechBubble: returningHome
-          ? 'Going home to Milo! 🏡'
+          ? 'Going home to $toddlerName!'
           : (destination == OutingDestination.palengkeMarket
-              ? 'Off to Palengke! 🧺'
-              : 'Appliance Showroom! 🛍️'),
+              ? 'Off to Palengke!'
+              : 'Appliance Showroom!'),
     );
   }
 
@@ -1173,37 +1633,73 @@ class TravelScenePainter extends CustomPainter {
     canvas.translate(center.dx, center.dy);
     if (facingLeft) canvas.scale(-1, 1);
 
-    // Soft wheel shadows
+    // Soft exhaust puffs behind tailpipe
+    for (var i = 0; i < 3; i++) {
+      final pt = (timeSeconds * 1.8 + i * 0.34) % 1.0;
+      final px = -46.0 - pt * 26.0;
+      final py = -2.0 - pt * 14.0 + math.sin(timeSeconds * 5 + i) * 2.0;
+      canvas.drawCircle(
+        Offset(px, py),
+        3.5 + pt * 5.0,
+        Paint()..color = Colors.white.withValues(alpha: 0.65 * (1 - pt)),
+      );
+    }
+
     canvas.drawOval(
       Rect.fromCenter(center: const Offset(0, 6), width: 92, height: 10),
       Paint()..color = CozyPalette.shadowSoft,
     );
-    // Pastel body
     final body = RRect.fromRectAndRadius(
       const Rect.fromLTWH(-42, -32, 74, 34),
       const Radius.circular(8),
     );
     canvas.drawRRect(body, Paint()..color = const Color(0xFFFFE5B8));
     canvas.drawRRect(body, outline);
-    // Classic colorful jeepney stripe
-    canvas.drawRect(const Rect.fromLTWH(-42, -11, 74, 5), Paint()..color = CozyPalette.terracotta);
-    canvas.drawRect(const Rect.fromLTWH(-42, -6, 74, 3), Paint()..color = CozyPalette.sage);
-    // Front hood
+    canvas.drawRect(
+      const Rect.fromLTWH(-42, -11, 74, 5),
+      Paint()..color = CozyPalette.terracotta,
+    );
+    canvas.drawRect(
+      const Rect.fromLTWH(-42, -6, 74, 3),
+      Paint()..color = CozyPalette.sage,
+    );
     final hood = RRect.fromRectAndRadius(
       const Rect.fromLTWH(24, -18, 22, 20),
       const Radius.circular(5),
     );
     canvas.drawRRect(hood, Paint()..color = CozyPalette.peach);
     canvas.drawRRect(hood, outline);
-    // Windows
     canvas.drawRRect(
-      RRect.fromRectAndRadius(const Rect.fromLTWH(-34, -27, 48, 12), const Radius.circular(3)),
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-34, -27, 48, 12),
+        const Radius.circular(3),
+      ),
       Paint()..color = const Color(0xFFCDE9F4),
     );
-    // Cute wheels
+
+    // Spinning spoked wheels!
+    final spin = timeSeconds * 9.0;
     for (final wx in [-24.0, 22.0]) {
-      canvas.drawCircle(Offset(wx, 2), 9, Paint()..color = const Color(0xFF564A47));
-      canvas.drawCircle(Offset(wx, 2), 4, Paint()..color = CozyPalette.cream);
+      canvas.save();
+      canvas.translate(wx, 2);
+      canvas.rotate(spin);
+      canvas.drawCircle(
+        Offset.zero,
+        9,
+        Paint()..color = const Color(0xFF564A47),
+      );
+      canvas.drawCircle(Offset.zero, 4.2, Paint()..color = CozyPalette.cream);
+      for (var k = 0; k < 2; k++) {
+        final ang = k * math.pi * 0.5;
+        canvas.drawLine(
+          Offset(math.cos(ang) * -4, math.sin(ang) * -4),
+          Offset(math.cos(ang) * 4, math.sin(ang) * 4),
+          Paint()
+            ..color = const Color(0xFF564A47)
+            ..strokeWidth = 1.4,
+        );
+      }
+      canvas.restore();
     }
     canvas.restore();
   }
@@ -1213,6 +1709,8 @@ class TravelScenePainter extends CustomPainter {
     return oldDelegate.progress != progress ||
         oldDelegate.timeSeconds != timeSeconds ||
         oldDelegate.destination != destination ||
+        oldDelegate.momOutfitColorHex != momOutfitColorHex ||
+        oldDelegate.toddlerName != toddlerName ||
         oldDelegate.returningHome != returningHome;
   }
 }

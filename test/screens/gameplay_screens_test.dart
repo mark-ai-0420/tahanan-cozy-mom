@@ -90,7 +90,7 @@ void main() {
       controller.setPreviewFurniture(FurnitureCatalog.all.first);
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.text('Live room preview'), findsOneWidget);
+      expect(find.textContaining('Preview tile ('), findsOneWidget);
       expect(find.text('Cancel'), findsOneWidget);
       _expectNoError(tester);
 
@@ -147,7 +147,7 @@ void main() {
       );
       expect(find.text('Cozy Mom Laptop'), findsOneWidget);
 
-      await tester.tap(find.text('Walls & Floors'));
+      await tester.tap(find.text('Walls'));
       await tester.pumpAndSettle();
       expect(find.text('Capiz Butter Stripes'), findsOneWidget);
 
@@ -313,16 +313,20 @@ void main() {
 
   testWidgets('ChoresSheet laundry 3-stage mini-game works smoothly',
       (tester) async {
-    final controller = _createController();
+    final repo = SaveRepository(store: _InMemoryStore());
+    final controller = GameController(repository: repo);
     final audio = CozyAudioService(enablePlatformAudio: false);
     addTearDown(controller.dispose);
     addTearDown(audio.dispose);
 
-    // Advance to Day 3 payday so cash covers Tier 2 expansion (+Laundry chore).
-    controller.endDayEarly();
-    controller.dismissDaySummary();
-    controller.endDayEarly();
-    controller.dismissDaySummary();
+    // Seed Lv.3 + ₱15,000 to satisfy v5 Tier 2 expansion requirements (+Laundry chore).
+    await repo.save(
+      controller.state.copyWith(
+        momStats: controller.state.momStats.copyWith(level: 3),
+        finance: controller.state.finance.copyWith(cash: 15000),
+      ),
+    );
+    await controller.loadGame();
     expect(controller.upgradeHouseTier(), isTrue);
 
     final laundryChore = controller.state.chores

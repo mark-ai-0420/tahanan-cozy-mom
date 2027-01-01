@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tahanan_cozy_mom/audio/cozy_audio_service.dart';
 import 'package:tahanan_cozy_mom/data/catalogs.dart';
 import 'package:tahanan_cozy_mom/models/models.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
+import 'package:tahanan_cozy_mom/rendering/isometric_room_painter.dart';
 import 'package:tahanan_cozy_mom/rendering/room_viewport.dart';
 import 'package:tahanan_cozy_mom/screens/chore_minigames.dart';
 import 'package:tahanan_cozy_mom/screens/cooking_screen.dart';
@@ -61,14 +63,19 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _focusTickTimer;
   Timer? _toastTimer;
   Timer? _activityResetTimer;
+  Timer? _candleDimTimer;
   late final AnimationController _pulseController;
   late final CozyFocusTimerController _focusTimer;
+  final FocusNode _shortcutFocusNode = FocusNode();
 
   bool _buildMode = false;
   bool _isTraveling = false;
   bool _zenFocusMode = false;
+  bool _dimmingToDaySummary = false;
   _DesktopPanel _desktopPanel = _DesktopPanel.companion;
   int _decorInitialTab = 0;
+  int _previewRotation = 0;
+  int _arrangeShakeTick = 0;
   ActiveChore? _activeInitialChore;
   double? _peekDrawerHeightFactor;
   String? _selectedFurnitureInstanceId;
@@ -114,8 +121,10 @@ class _HomeScreenState extends State<HomeScreen>
     _focusTickTimer?.cancel();
     _toastTimer?.cancel();
     _activityResetTimer?.cancel();
+    _candleDimTimer?.cancel();
     _pulseController.dispose();
     _focusTimer.dispose();
+    _shortcutFocusNode.dispose();
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
   }
@@ -186,7 +195,9 @@ class _HomeScreenState extends State<HomeScreen>
         c.pendingAwaySummary == null &&
         !_showingWelcomeBack) {
       _showingDaySummary = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      setState(() => _dimmingToDaySummary = true);
+      _candleDimTimer?.cancel();
+      _candleDimTimer = Timer(const Duration(milliseconds: 350), () {
         if (!mounted) {
           _showingDaySummary = false;
           return;
@@ -200,27 +211,127 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ).whenComplete(() {
           _showingDaySummary = false;
+          if (mounted) {
+            setState(() => _dimmingToDaySummary = false);
+          } else {
+            _dimmingToDaySummary = false;
+          }
         });
       });
     }
   }
 
-  // --- Cozy Focus & Desktop Panel Helpers ---
+  // --- Cozy Focus, Escape Shortcut & Desktop Panel Helpers ---
 
   bool get _isDesktopViewport =>
       MediaQuery.sizeOf(context).width >= HomeScreen.desktopBreakpoint;
 
-  void _handleFocusSessionFinished() {
+  void _handleEscapeKey() {
+    final c = widget.controller;
+    if (c.previewFurniture != null || c.previewSurface != null) {
+      widget.audio.playTap();
+      setState(() => _previewRotation = 0);
+      c.clearPreviews();
+      return;
+    }
+    if (_buildMode) {
+      widget.audio.playTap();
+      setState(() {
+        _buildMode = false;
+        _selectedFurnitureInstanceId = null;
+      });
+      return;
+    }
+    if (_zenFocusMode) {
+      _toggleZenFocusMode();
+      return;
+    }
+    if (_isDesktopViewport && _desktopPanel != _DesktopPanel.companion) {
+      widget.audio.playTap();
+      _selectDesktopPanel(_DesktopPanel.companion);
+    }
+  }
+
+  Future<void> _handleEndDayTapped() async {
+    final c = widget.controller;
+    if (c.state.minuteOfDay < 1080) {
+      widget.audio.playTap();
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: CozyPalette.cream,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+            side: const BorderSide(color: CozyPalette.softBorder, width: 1.4),
+          ),
+          title: const Text(
+            'End Day Early?',
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: CozyPalette.cocoaInk,
+            ),
+          ),
+          content: Text(
+            'It’s only ${c.timeOfDayLabel} — there’s still cozy daylight left! Rest for the night now?',
+            style: const TextStyle(
+              fontSize: 13,
+              color: CozyPalette.cocoaInk,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text(
+                'Keep Playing',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: CozyPalette.slateText,
+                ),
+              ),
+            ),
+            CozyPrimaryButton(
+              label: 'Rest Now',
+              icon: Icons.bedtime_rounded,
+              compact: true,
+              backgroundColor: CozyPalette.lavenderNight,
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    widget.audio.playHeart();
+    c.endDayEarly();
+  }
+
+  void _handleFocusSessionFinished({int? elapsedSeconds}) {
     if (!mounted) return;
-    widget.controller.completeFocusSession(
+    final claimed = widget.controller.completeFocusSession(
       minutes: _focusTimer.selectedMinutes,
+      elapsedSeconds: elapsedSeconds ?? _focusTimer.elapsedSeconds,
     );
-    widget.audio.playSuccess();
-    _focusTimer.reset();
+    if (claimed) {
+      widget.audio.playSuccess();
+      _focusTimer.reset();
+    } else {
+      widget.audio.playTap();
+    }
   }
 
   void _claimFocusSession() {
-    _focusTimer.completeNow(onFinished: _handleFocusSessionFinished);
+    if (!_focusTimer.canClaim || !widget.controller.canClaimFocusToday) {
+      widget.audio.playTap();
+      widget.controller.completeFocusSession(
+        minutes: _focusTimer.selectedMinutes,
+        elapsedSeconds: _focusTimer.elapsedSeconds,
+      );
+      return;
+    }
+    final elapsed = _focusTimer.elapsedSeconds;
+    _focusTimer.completeNow(
+      onFinished: () => _handleFocusSessionFinished(elapsedSeconds: elapsed),
+    );
   }
 
   void _toggleZenFocusMode() {
@@ -237,6 +348,10 @@ class _HomeScreenState extends State<HomeScreen>
   }) {
     final c = widget.controller;
     _activityResetTimer?.cancel();
+    if (_desktopPanel == _DesktopPanel.decor && panel != _DesktopPanel.decor) {
+      c.clearPreviews();
+      _previewRotation = 0;
+    }
     setState(() {
       _desktopPanel = panel;
       if (decorTab != null) {
@@ -430,6 +545,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (_isTraveling || !mounted) return;
     _isTraveling = true;
     widget.audio.playTap();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     final c = widget.controller;
     _activityResetTimer?.cancel();
     c.setMomActivity(
@@ -448,6 +564,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     try {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (routeContext) => TravelLoadingScreen(
@@ -464,6 +581,11 @@ class _HomeScreenState extends State<HomeScreen>
                     audio: widget.audio,
                     enableTravelDelay: widget.enableTravelDelay,
                     onPreviewFurniture: _previewFromStore,
+                    onOpenFridgeRestock: () {
+                      final nav = Navigator.of(context);
+                      nav.popUntil((route) => route.isFirst);
+                      if (mounted) _openFridgeRestock();
+                    },
                   ),
                 ),
               );
@@ -473,7 +595,15 @@ class _HomeScreenState extends State<HomeScreen>
       );
       if (mounted && c.unpackedGroceryCount > 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || c.unpackedGroceryCount <= 0) return;
+          if (!mounted ||
+              c.unpackedGroceryCount <= 0 ||
+              ModalRoute.of(context)?.isCurrent != true) {
+            return;
+          }
+          final width = MediaQuery.sizeOf(context).width;
+          final rightMargin = width >= HomeScreen.desktopBreakpoint
+              ? (width * 0.34).clamp(320.0, 420.0) + 16.0
+              : 12.0;
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
@@ -481,7 +611,7 @@ class _HomeScreenState extends State<HomeScreen>
                 content: const Text('Unpack groceries in Ref 🧊'),
                 backgroundColor: CozyPalette.terracotta,
                 behavior: SnackBarBehavior.floating,
-                margin: const EdgeInsets.fromLTRB(12, 0, 12, 76),
+                margin: EdgeInsets.fromLTRB(12, 0, rightMargin, 76),
                 duration: const Duration(seconds: 4),
                 action: SnackBarAction(
                   label: 'Open Ref',
@@ -514,6 +644,7 @@ class _HomeScreenState extends State<HomeScreen>
         unlocked.contains(item.room)) {
       c.setActiveRoom(item.room);
     }
+    if (mounted) setState(() => _previewRotation = 0);
     c.setPreviewFurniture(item);
     c.setMomActivity(MomActivity.idle);
   }
@@ -815,96 +946,131 @@ class _HomeScreenState extends State<HomeScreen>
             .length;
         final hasPhoneAlert = c.unreadMessagesCount > 0 || c.hasIncomingCall;
 
-        return Scaffold(
-          backgroundColor: CozyPalette.cream,
-          body: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, rootConstraints) {
-                if (_zenFocusMode) {
-                  return _buildZenDeskMode(c, state);
-                }
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): _handleEscapeKey,
+          },
+          child: Focus(
+            focusNode: _shortcutFocusNode,
+            autofocus: true,
+            child: Stack(
+              children: [
+                Scaffold(
+                  backgroundColor: CozyPalette.cream,
+                  body: SafeArea(
+                    child: LayoutBuilder(
+                      builder: (context, rootConstraints) {
+                        if (_zenFocusMode) {
+                          return _buildZenDeskMode(c, state);
+                        }
 
-                final isDesktop =
-                    rootConstraints.maxWidth >= HomeScreen.desktopBreakpoint;
-                if (isDesktop) {
-                  final rightWidth =
-                      (rootConstraints.maxWidth * 0.34).clamp(380.0, 440.0);
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: Column(
+                        final isDesktop = rootConstraints.maxWidth >=
+                            HomeScreen.desktopBreakpoint;
+                        if (isDesktop) {
+                          final rightWidth = (rootConstraints.maxWidth * 0.34)
+                              .clamp(320.0, 420.0);
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  children: [
+                                    _buildTopHud(c, state, unclaimedQuestsCount),
+                                    _buildRoomSwitcher(c, state),
+                                    Expanded(
+                                      child: _buildRoomStack(
+                                        c: c,
+                                        state: state,
+                                        previewFurn: previewFurn,
+                                        previewSurf: previewSurf,
+                                        hasPreview: hasPreview,
+                                        peekFactor: null,
+                                        peekBottomInset: 0.0,
+                                      ),
+                                    ),
+                                    _buildDesktopBottomDock(
+                                      hasLaptop: c.hasLaptop,
+                                      activeChoresCount: activeChoresCount,
+                                      hasPhoneAlert: hasPhoneAlert,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              SizedBox(
+                                width: rightWidth,
+                                child: _buildDesktopRightPane(c, state),
+                              ),
+                            ],
+                          );
+                        }
+
+                        return Column(
                           children: [
                             _buildTopHud(c, state, unclaimedQuestsCount),
                             _buildRoomSwitcher(c, state),
                             Expanded(
-                              child: _buildRoomStack(
-                                c: c,
-                                state: state,
-                                previewFurn: previewFurn,
-                                previewSurf: previewSurf,
-                                hasPreview: hasPreview,
-                                peekFactor: null,
-                                peekBottomInset: 0.0,
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final screenH = MediaQuery.sizeOf(context).height;
+                                  final bottomSafe =
+                                      MediaQuery.paddingOf(context).bottom;
+                                  const estimatedDockH = 60.0;
+                                  final peekFactor = _peekDrawerHeightFactor;
+                                  final peekBottomInset = peekFactor == null
+                                      ? 0.0
+                                      : (screenH * peekFactor -
+                                              estimatedDockH -
+                                              bottomSafe)
+                                          .clamp(
+                                            0.0,
+                                            (constraints.maxHeight - 130.0)
+                                                .clamp(0.0, constraints.maxHeight),
+                                          );
+
+                                  return _buildRoomStack(
+                                    c: c,
+                                    state: state,
+                                    previewFurn: previewFurn,
+                                    previewSurf: previewSurf,
+                                    hasPreview: hasPreview,
+                                    peekFactor: peekFactor,
+                                    peekBottomInset: peekBottomInset,
+                                  );
+                                },
                               ),
                             ),
-                            _buildDesktopBottomDock(
+                            _buildBottomDock(
                               hasLaptop: c.hasLaptop,
                               activeChoresCount: activeChoresCount,
                               hasPhoneAlert: hasPhoneAlert,
                             ),
                           ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                // Gentle 350ms warm candle-dim fade into Day Summary
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedOpacity(
+                      opacity: _dimmingToDaySummary ? 0.56 : 0.0,
+                      duration: const Duration(milliseconds: 350),
+                      curve: Curves.easeInOutCubic,
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            radius: 1.05,
+                            colors: [
+                              Color(0x883C2618),
+                              Color(0xDD1F1410),
+                            ],
+                          ),
                         ),
                       ),
-                      SizedBox(
-                        width: rightWidth,
-                        child: _buildDesktopRightPane(c, state),
-                      ),
-                    ],
-                  );
-                }
-
-                return Column(
-                  children: [
-                    _buildTopHud(c, state, unclaimedQuestsCount),
-                    _buildRoomSwitcher(c, state),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final screenH = MediaQuery.sizeOf(context).height;
-                          final bottomSafe = MediaQuery.paddingOf(context).bottom;
-                          const estimatedDockH = 60.0;
-                          final peekFactor = _peekDrawerHeightFactor;
-                          final peekBottomInset = peekFactor == null
-                              ? 0.0
-                              : (screenH * peekFactor -
-                                      estimatedDockH -
-                                      bottomSafe)
-                                  .clamp(
-                                    0.0,
-                                    (constraints.maxHeight - 130.0)
-                                        .clamp(0.0, constraints.maxHeight),
-                                  );
-
-                          return _buildRoomStack(
-                            c: c,
-                            state: state,
-                            previewFurn: previewFurn,
-                            previewSurf: previewSurf,
-                            hasPreview: hasPreview,
-                            peekFactor: peekFactor,
-                            peekBottomInset: peekBottomInset,
-                          );
-                        },
-                      ),
                     ),
-                    _buildBottomDock(
-                      hasLaptop: c.hasLaptop,
-                      activeChoresCount: activeChoresCount,
-                      hasPhoneAlert: hasPhoneAlert,
-                    ),
-                  ],
-                );
-              },
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -919,6 +1085,7 @@ class _HomeScreenState extends State<HomeScreen>
           child: RoomViewport(
             controller: c,
             buildMode: false,
+            zenMode: true,
             onTapLaptop: _openLaptop,
             onTapToddler: _openToddlerCare,
             onTapChore: (chore) => _openChores(initialChore: chore),
@@ -987,6 +1154,8 @@ class _HomeScreenState extends State<HomeScreen>
           child: Center(
             child: ZenFocusOverlayBar(
               focusTimer: _focusTimer,
+              audio: widget.audio,
+              canClaimToday: c.canClaimFocusToday,
               onToggleRun: () {
                 widget.audio.playTap();
                 _focusTimer.toggleRunning();
@@ -1019,6 +1188,10 @@ class _HomeScreenState extends State<HomeScreen>
     required double? peekFactor,
     required double peekBottomInset,
   }) {
+    final toastTop = (c.hasIncomingCall && state.activeRoom == RoomId.kitchen)
+        ? 92.0
+        : 52.0;
+
     return Stack(
       children: [
         // Full-bleed centerpiece isometric room (refits above peekable drawer on mobile)
@@ -1030,6 +1203,7 @@ class _HomeScreenState extends State<HomeScreen>
             child: RoomViewport(
               controller: c,
               buildMode: _buildMode,
+              zenMode: false,
               selectedFurnitureInstanceId: _selectedFurnitureInstanceId,
               onSelectFurniture: (instanceId) {
                 widget.audio.playTap();
@@ -1055,7 +1229,7 @@ class _HomeScreenState extends State<HomeScreen>
                     gx,
                     gy,
                   );
-                  if (ok) widget.audio.playTap();
+                  if (ok) widget.audio.playWoodThud();
                 }
               },
             ),
@@ -1101,26 +1275,35 @@ class _HomeScreenState extends State<HomeScreen>
                   Positioned(
                     right: -5,
                     top: -5,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: CozyPalette.warmAmber,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: CozyPalette.cardSurface,
-                          width: 1.2,
+                    child: AnimatedBuilder(
+                      animation: _pulseController,
+                      builder: (context, child) {
+                        return Transform.translate(
+                          offset: Offset(0, -2.5 * _pulseController.value),
+                          child: child,
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1.5,
                         ),
-                      ),
-                      child: Text(
-                        '${c.unpackedGroceryCount}',
-                        style: const TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w800,
-                          color: CozyPalette.cocoaInk,
-                          height: 1.0,
+                        decoration: BoxDecoration(
+                          color: CozyPalette.warmAmber,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: CozyPalette.cardSurface,
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Text(
+                          '${c.unpackedGroceryCount}',
+                          style: const TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: CozyPalette.cocoaInk,
+                            height: 1.0,
+                          ),
                         ),
                       ),
                     ),
@@ -1156,10 +1339,10 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ),
 
-        // Gentle feedback toast pill
+        // Gentle feedback toast pill (positioned clear of Kitchen Ref pill during incoming calls)
         if (_visibleFeedback != null)
           Positioned(
-            top: 52,
+            top: toastTop,
             left: 16,
             right: 16,
             child: IgnorePointer(
@@ -1246,6 +1429,7 @@ class _HomeScreenState extends State<HomeScreen>
           onOpenAppliances: () =>
               _travelToOuting(OutingDestination.applianceStore),
           onOpenFridgeRestock: _openFridgeRestock,
+          onOpenQuests: _openQuestsSheet,
         );
       case _DesktopPanel.phone:
         headerTitle = 'Phone';
@@ -1253,6 +1437,7 @@ class _HomeScreenState extends State<HomeScreen>
         content = PhoneScreen(
           controller: c,
           audio: widget.audio,
+          isDocked: true,
         );
       case _DesktopPanel.laptop:
         headerTitle = c.hasLaptop ? 'Laptop' : 'Budget Notebook';
@@ -1261,6 +1446,7 @@ class _HomeScreenState extends State<HomeScreen>
         content = LaptopScreen(
           controller: c,
           audio: widget.audio,
+          isDocked: true,
           onOpenAppliancesShop: () =>
               _selectDesktopPanel(_DesktopPanel.decor, decorTab: 1),
           onOpenGrocery: () =>
@@ -1272,6 +1458,7 @@ class _HomeScreenState extends State<HomeScreen>
         content = CookingScreen(
           controller: c,
           audio: widget.audio,
+          isDocked: true,
           onOpenGrocery: () =>
               _travelToOuting(OutingDestination.palengkeMarket),
         );
@@ -1281,6 +1468,7 @@ class _HomeScreenState extends State<HomeScreen>
         content = FridgeRestockScreen(
           controller: c,
           audio: widget.audio,
+          isDocked: true,
           onVisitPalengke: () =>
               _travelToOuting(OutingDestination.palengkeMarket),
         );
@@ -1291,6 +1479,7 @@ class _HomeScreenState extends State<HomeScreen>
           controller: c,
           audio: widget.audio,
           initialTab: _decorInitialTab,
+          isDocked: true,
           onEnterBuildMode: () {
             if (!mounted) return;
             setState(() {
@@ -1309,6 +1498,7 @@ class _HomeScreenState extends State<HomeScreen>
           controller: c,
           audio: widget.audio,
           initialChore: _activeInitialChore,
+          isDocked: true,
         );
       case _DesktopPanel.toddler:
         headerTitle = '${state.toddler.name} Care';
@@ -1316,6 +1506,8 @@ class _HomeScreenState extends State<HomeScreen>
         content = ToddlerCareSheet(
           controller: c,
           audio: widget.audio,
+          isDocked: true,
+          onOpenCook: () => _selectDesktopPanel(_DesktopPanel.cook),
           onOpenCooking: () => _selectDesktopPanel(_DesktopPanel.cook),
         );
     }
@@ -1409,9 +1601,161 @@ class _HomeScreenState extends State<HomeScreen>
   ) {
     final mom = state.momStats;
     final speedLabel = state.isPaused ? 'II' : '${state.speedMultiplier}x';
+    final freeKapeLeft = (3 - mom.kapeBreaksToday).clamp(0, 3);
+    final isCheckIn = c.isCozyCheckInMode;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+    final iconSize = isNarrow ? 34.0 : 38.0;
+    final gap = isNarrow ? 2.0 : 3.0;
+    final weatherPill = Tooltip(
+      message: 'Weather: ${state.weather.label} (tap to cycle)',
+      child: CozyPillBadge(
+        label: state.weather.emoji,
+        backgroundColor: CozyPalette.cardSurface,
+        borderColor: CozyPalette.softBorder,
+        fontSize: isNarrow ? 10.5 : 11.5,
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 5 : 7,
+          vertical: isNarrow ? 4 : 6,
+        ),
+        onTap: () {
+          widget.audio.playTap();
+          c.cycleWeather();
+        },
+      ),
+    );
+    final row1Scroll = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.only(right: isNarrow ? 2 : 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CozyPillBadge(
+            label: 'D${state.day} · ${c.timeOfDayLabel}',
+            icon: (state.minuteOfDay >= 1140 || state.minuteOfDay < 330)
+                ? Icons.nights_stay_rounded
+                : (state.minuteOfDay < 450 || state.minuteOfDay >= 1020)
+                    ? Icons.wb_twilight_rounded
+                    : Icons.wb_sunny_rounded,
+            backgroundColor: CozyPalette.cardSurface,
+            fontSize: isNarrow ? 10.5 : 11,
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 5 : 7,
+              vertical: isNarrow ? 5 : 6,
+            ),
+          ),
+          if (!isNarrow) ...[
+            const SizedBox(width: 4),
+            weatherPill,
+          ],
+          SizedBox(width: isNarrow ? gap : 4),
+          if (isCheckIn)
+            CozyPillBadge(
+              label: state.isPaused ? 'Freeze' : 'Live',
+              icon: state.isPaused
+                  ? Icons.ac_unit_rounded
+                  : Icons.fiber_manual_record_rounded,
+              backgroundColor: state.isPaused
+                  ? CozyPalette.skyBlue.withValues(alpha: 0.42)
+                  : CozyPalette.sageLight,
+              borderColor: state.isPaused
+                  ? CozyPalette.dustyBlue
+                  : CozyPalette.sage,
+              fontSize: 10.5,
+              padding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 5 : 7,
+                vertical: isNarrow ? 5 : 6,
+              ),
+              onTap: () {
+                widget.audio.playTap();
+                c.togglePause();
+              },
+            )
+          else
+            _HudIconButton(
+              icon: state.isPaused
+                  ? Icons.play_arrow_rounded
+                  : Icons.pause_rounded,
+              tooltip: state.isPaused ? 'Resume' : 'Pause',
+              size: iconSize,
+              onTap: () {
+                widget.audio.playTap();
+                c.togglePause();
+              },
+            ),
+          SizedBox(width: gap),
+          if (isCheckIn) ...[
+            if (state.checkInClockOffsetMinutes != 0) ...[
+              CozyPillBadge(
+                label: 'Sync Now',
+                icon: Icons.sync_rounded,
+                backgroundColor: CozyPalette.skyBlue.withValues(alpha: 0.42),
+                borderColor: CozyPalette.dustyBlue,
+                fontSize: 10.5,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 5 : 7,
+                  vertical: isNarrow ? 5 : 6,
+                ),
+                onTap: () {
+                  widget.audio.playTap();
+                  c.syncCheckInClockNow();
+                },
+              ),
+              SizedBox(width: gap),
+            ],
+            Tooltip(
+              message: 'Skip to next part of day',
+              child: CozyPillBadge(
+                label: 'Next',
+                icon: Icons.skip_next_rounded,
+                backgroundColor: CozyPalette.sageLight,
+                borderColor: CozyPalette.sage,
+                fontSize: 10.5,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 5 : 7,
+                  vertical: isNarrow ? 5 : 6,
+                ),
+                onTap: () {
+                  widget.audio.playTap();
+                  c.advanceCheckInPeriod();
+                },
+              ),
+            ),
+          ] else
+            CozyPillBadge(
+              label: speedLabel,
+              backgroundColor: state.speedMultiplier > 1 && !state.isPaused
+                  ? CozyPalette.warmAmber.withValues(alpha: 0.38)
+                  : CozyPalette.cardSurface,
+              fontSize: isNarrow ? 10.5 : 11,
+              padding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 6 : 8,
+                vertical: isNarrow ? 5 : 6,
+              ),
+              onTap: () {
+                widget.audio.playTap();
+                if (state.isPaused) {
+                  c.togglePause();
+                } else {
+                  final next =
+                      state.speedMultiplier >= 3 ? 1 : state.speedMultiplier + 1;
+                  c.setSpeed(next);
+                }
+              },
+            ),
+          SizedBox(width: gap),
+          _HudIconButton(
+            icon: Icons.bedtime_rounded,
+            tooltip: 'End Day',
+            tint: CozyPalette.lavenderNight,
+            size: iconSize,
+            onTap: _handleEndDayTapped,
+          ),
+        ],
+      ),
+    );
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      padding: EdgeInsets.fromLTRB(isNarrow ? 6 : 8, 6, isNarrow ? 6 : 8, 6),
       decoration: const BoxDecoration(
         color: CozyPalette.cream,
         border: Border(
@@ -1421,141 +1765,72 @@ class _HomeScreenState extends State<HomeScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Row 1: Day & Time + Pause/Speed (or Live/Next) + Sleep + Zen + Quests + Settings
+          // Row 1: Day & Time + Weather (moved to Row 2 on < 380px) + Freeze/Pause + Speed (or Live/Next/Sync) + Sleep + Zen + Quests + Settings
           Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CozyPillBadge(
-                        label: 'D${state.day} · ${c.timeOfDayLabel}',
-                        icon: (state.minuteOfDay >= 1140 ||
-                                state.minuteOfDay < 330)
-                            ? Icons.nights_stay_rounded
-                            : (state.minuteOfDay < 450 ||
-                                    state.minuteOfDay >= 1020)
-                                ? Icons.wb_twilight_rounded
-                                : Icons.wb_sunny_rounded,
-                        backgroundColor: CozyPalette.cardSurface,
-                        fontSize: 11.5,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 5,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      _HudIconButton(
-                        icon: state.isPaused
-                            ? Icons.play_arrow_rounded
-                            : Icons.pause_rounded,
-                        tooltip: state.isPaused ? 'Resume' : 'Pause',
-                        onTap: () {
-                          widget.audio.playTap();
-                          c.togglePause();
-                        },
-                      ),
-                      const SizedBox(width: 3),
-                      if (c.isCozyCheckInMode)
-                        Tooltip(
-                          message: 'Skip to next part of day',
-                          child: CozyPillBadge(
-                            label: 'Live · Next',
-                            icon: Icons.skip_next_rounded,
-                            backgroundColor: CozyPalette.sageLight,
-                            borderColor: CozyPalette.sage,
-                            fontSize: 10.5,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 5,
-                            ),
-                            onTap: () {
-                              widget.audio.playTap();
-                              c.advanceCheckInPeriod();
-                            },
-                          ),
-                        )
-                      else
-                        CozyPillBadge(
-                          label: speedLabel,
-                          backgroundColor:
-                              state.speedMultiplier > 1 && !state.isPaused
-                                  ? CozyPalette.warmAmber.withValues(alpha: 0.38)
-                                  : CozyPalette.cardSurface,
-                          fontSize: 11,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 5,
-                          ),
-                          onTap: () {
-                            widget.audio.playTap();
-                            if (state.isPaused) {
-                              c.togglePause();
-                            } else {
-                              c.setSpeed(state.speedMultiplier == 1 ? 2 : 1);
-                            }
-                          },
-                        ),
-                      const SizedBox(width: 3),
-                      _HudIconButton(
-                        icon: Icons.bedtime_rounded,
-                        tooltip: 'End Day',
-                        tint: CozyPalette.lavenderNight,
-                        onTap: () {
-                          widget.audio.playHeart();
-                          c.endDayEarly();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
+                child: isNarrow
+                    ? row1Scroll
+                    : _HomeRightEdgeFade(child: row1Scroll),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: gap),
               _HudIconButton(
                 icon: _zenFocusMode
                     ? Icons.self_improvement_rounded
                     : Icons.headphones_rounded,
                 tooltip: 'Zen Desk Mode',
                 tint: CozyPalette.lavenderNight,
+                size: iconSize,
                 onTap: _toggleZenFocusMode,
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: gap),
               Stack(
                 clipBehavior: Clip.none,
                 children: [
                   _HudIconButton(
                     icon: Icons.checklist_rounded,
                     tooltip: 'Daily Quests',
+                    size: iconSize,
                     onTap: _openQuestsSheet,
                   ),
                   if (unclaimedQuestsCount > 0)
                     Positioned(
-                      right: 0,
-                      top: 0,
-                      child: Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(
-                          color: CozyPalette.terracotta,
-                          shape: BoxShape.circle,
+                      right: 1,
+                      top: 1,
+                      child: AnimatedBuilder(
+                        animation: _pulseController,
+                        builder: (context, child) {
+                          final scale = 0.9 + _pulseController.value * 0.28;
+                          return Transform.scale(scale: scale, child: child);
+                        },
+                        child: Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: CozyPalette.terracotta,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: CozyPalette.cream,
+                              width: 1.4,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                 ],
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: gap),
               _HudIconButton(
                 icon: Icons.settings_rounded,
                 tooltip: 'Settings',
+                size: iconSize,
                 onTap: _openSettings,
               ),
             ],
           ),
           const SizedBox(height: 5),
 
-          // Row 2: Peso Balance + Mom Lv/XP + Energy Bar + Kape Break
+          // Row 2: Peso Balance + Mom Lv/XP + Capped Energy Bar + Weather (on < 380px) + Kape Break (X/3 free)
           Row(
             children: [
               CozyPillBadge(
@@ -1563,11 +1838,17 @@ class _HomeScreenState extends State<HomeScreen>
                 backgroundColor: CozyPalette.peach.withValues(alpha: 0.42),
                 borderColor: CozyPalette.honeyWood.withValues(alpha: 0.45),
                 fontSize: 11,
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 6 : 7,
+                  vertical: 4,
+                ),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: isNarrow ? 3 : 4),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 5 : 6,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: CozyPalette.cardSurface,
                   borderRadius: BorderRadius.circular(999),
@@ -1596,48 +1877,68 @@ class _HomeScreenState extends State<HomeScreen>
                   ],
                 ),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: isNarrow ? 3 : 4),
               Expanded(
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.bolt_rounded,
-                      size: 13,
-                      color: CozyPalette.warmAmber,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 240),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.bolt_rounded,
+                          size: 13,
+                          color: CozyPalette.warmAmber,
+                        ),
+                        Expanded(
+                          child: CozyProgressBar(
+                            value: mom.energyFraction,
+                            color: mom.energyFraction < 0.25
+                                ? CozyPalette.terracotta
+                                : CozyPalette.sage,
+                            height: 8,
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '${mom.energy.round()}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: CozyPalette.cocoaInk,
+                          ),
+                        ),
+                      ],
                     ),
-                    Expanded(
-                      child: CozyProgressBar(
-                        value: mom.energyFraction,
-                        color: mom.energyFraction < 0.25
-                            ? CozyPalette.terracotta
-                            : CozyPalette.sage,
-                        height: 8,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    Text(
-                      '${mom.energy.round()}',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: CozyPalette.cocoaInk,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 4),
-              CozyPillBadge(
-                label: 'Kape',
-                icon: Icons.coffee_rounded,
-                backgroundColor: CozyPalette.honeyWood.withValues(alpha: 0.25),
-                borderColor: CozyPalette.honeyWood.withValues(alpha: 0.65),
-                fontSize: 10.5,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                onTap: () {
-                  widget.audio.playHeart();
-                  c.takeKapeBreak();
-                },
+              if (isNarrow) ...[
+                const SizedBox(width: 3),
+                weatherPill,
+              ],
+              SizedBox(width: isNarrow ? 3 : 4),
+              Tooltip(
+                message: 'Kape Break ($freeKapeLeft/3 free)',
+                child: CozyPillBadge(
+                  label: isNarrow ? '$freeKapeLeft/3' : 'Kape $freeKapeLeft/3',
+                  icon: Icons.coffee_rounded,
+                  backgroundColor: freeKapeLeft > 0
+                      ? CozyPalette.honeyWood.withValues(alpha: 0.25)
+                      : CozyPalette.softBorder.withValues(alpha: 0.45),
+                  borderColor: freeKapeLeft > 0
+                      ? CozyPalette.honeyWood.withValues(alpha: 0.65)
+                      : CozyPalette.softBorder,
+                  fontSize: 10.5,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 5 : 6,
+                    vertical: 4,
+                  ),
+                  onTap: () {
+                    widget.audio.playHeart();
+                    c.takeKapeBreak();
+                  },
+                ),
               ),
             ],
           ),
@@ -1652,75 +1953,79 @@ class _HomeScreenState extends State<HomeScreen>
     return Container(
       height: 40,
       color: CozyPalette.cream,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        itemCount: RoomId.values.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (context, index) {
-          final room = RoomId.values[index];
-          final isUnlocked = unlocked.contains(room);
-          final isActive = state.activeRoom == room;
+      child: _HomeRightEdgeFade(
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(10, 4, 22, 4),
+          itemCount: RoomId.values.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          itemBuilder: (context, index) {
+            final room = RoomId.values[index];
+            final isUnlocked = unlocked.contains(room);
+            final isActive = state.activeRoom == room;
 
-          return Material(
-            color: isActive
-                ? CozyPalette.terracotta
-                : (isUnlocked
-                    ? CozyPalette.cardSurface
-                    : CozyPalette.cream),
-            borderRadius: BorderRadius.circular(999),
-            child: InkWell(
+            return Material(
+              color: isActive
+                  ? CozyPalette.terracotta
+                  : (isUnlocked
+                      ? CozyPalette.cardSurface
+                      : CozyPalette.cream),
               borderRadius: BorderRadius.circular(999),
-              onTap: () {
-                if (isUnlocked) {
-                  widget.audio.playTap();
-                  setState(() {
-                    _selectedFurnitureInstanceId = null;
-                  });
-                  c.setActiveRoom(room);
-                } else {
-                  _openDecorShop(initialTab: 3);
-                }
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: isActive
-                        ? CozyPalette.terracotta
-                        : CozyPalette.softBorder,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  if (isUnlocked) {
+                    widget.audio.playTap();
+                    setState(() {
+                      _selectedFurnitureInstanceId = null;
+                    });
+                    c.setActiveRoom(room);
+                  } else {
+                    _openDecorShop(initialTab: 3);
+                  }
+                },
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isActive
+                          ? CozyPalette.terracotta
+                          : CozyPalette.softBorder,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!isUnlocked) ...[
+                        Icon(
+                          Icons.lock_rounded,
+                          size: 12,
+                          color: CozyPalette.cocoaInk.withValues(alpha: 0.55),
+                        ),
+                        const SizedBox(width: 3),
+                      ],
+                      Text(
+                        room.shortLabel,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: isActive
+                              ? CozyPalette.cardSurface
+                              : (isUnlocked
+                                  ? CozyPalette.cocoaInk
+                                  : CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.55)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!isUnlocked) ...[
-                      Icon(
-                        Icons.lock_rounded,
-                        size: 12,
-                        color: CozyPalette.cocoaInk.withValues(alpha: 0.55),
-                      ),
-                      const SizedBox(width: 3),
-                    ],
-                    Text(
-                      room.shortLabel,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: isActive
-                            ? CozyPalette.cardSurface
-                            : (isUnlocked
-                                ? CozyPalette.cocoaInk
-                                : CozyPalette.cocoaInk.withValues(alpha: 0.55)),
-                      ),
-                    ),
-                  ],
-                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -1733,154 +2038,363 @@ class _HomeScreenState extends State<HomeScreen>
   ) {
     final name = furn?.name ?? surf?.name ?? 'Preview';
     final price = furn?.price ?? surf?.price ?? 0;
+    final warmthDelta = furn?.warmthPoints ?? surf?.warmthPoints ?? 0;
     final canAfford = state.finance.cash >= price;
     final alreadyOwnedSurface =
         surf != null && state.ownedSurfaceIds.contains(surf.id);
+    final spot = furn != null
+        ? IsometricRoomPainter.findPreviewSpot(state, furn)
+        : null;
 
     return CozyCard(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       borderColor: CozyPalette.terracotta,
       color: CozyPalette.cardSurface.withValues(alpha: 0.96),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(
-            Icons.visibility_rounded,
-            size: 18,
-            color: CozyPalette.terracotta,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: CozyPalette.cocoaInk,
+          Row(
+            children: [
+              const Icon(
+                Icons.visibility_rounded,
+                size: 17,
+                color: CozyPalette.terracotta,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: CozyPalette.cocoaInk,
+                      ),
+                    ),
+                    Text(
+                      furn != null && spot != null
+                          ? 'Preview tile (${spot.$1},${spot.$2})${_previewRotation % 4 != 0 ? ' · ${_previewRotation * 90}°' : ''}'
+                          : 'Live room preview',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: CozyPalette.cocoaInk.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (warmthDelta > 0)
+                CozyPillBadge(
+                  label: '+$warmthDelta Warmth',
+                  icon: Icons.favorite_rounded,
+                  backgroundColor: CozyPalette.peach.withValues(alpha: 0.35),
+                  borderColor: CozyPalette.warmAmber.withValues(alpha: 0.65),
+                  fontSize: 10,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
                   ),
                 ),
-                Text(
-                  'Live room preview',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: CozyPalette.cocoaInk.withValues(alpha: 0.65),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (furn != null)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    widget.audio.playTap();
+                    setState(
+                      () => _previewRotation = (_previewRotation + 1) % 4,
+                    );
+                  },
+                  icon: const Icon(Icons.rotate_right_rounded, size: 15),
+                  label: Text(
+                    _previewRotation % 4 == 0
+                        ? 'Rotate'
+                        : '${_previewRotation * 90}°',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CozyPalette.cocoaInk,
+                    side: const BorderSide(color: CozyPalette.softBorder),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 8,
+                    ),
+                    minimumSize: const Size(0, 40),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                 ),
-              ],
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              widget.audio.playTap();
-              c.clearPreviews();
-            },
-            style: TextButton.styleFrom(
-              foregroundColor: CozyPalette.cocoaInk,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              minimumSize: const Size(0, 34),
-            ),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-            ),
-          ),
-          const SizedBox(width: 4),
-          CozyPrimaryButton(
-            label: alreadyOwnedSurface ? 'Apply' : 'Buy ${formatPeso(price)}',
-            compact: true,
-            onPressed: (alreadyOwnedSurface || canAfford)
-                ? () {
-                    final ok = furn != null
-                        ? c.buyFurniture(furn.id)
-                        : c.buySurface(surf!.id);
-                    if (ok) widget.audio.playCoin();
-                  }
-                : null,
+              TextButton(
+                onPressed: () {
+                  widget.audio.playTap();
+                  setState(() => _previewRotation = 0);
+                  c.clearPreviews();
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: CozyPalette.cocoaInk,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  minimumSize: const Size(0, 40),
+                ),
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+              CozyPrimaryButton(
+                label:
+                    alreadyOwnedSurface ? 'Apply' : 'Buy ${formatPeso(price)}',
+                compact: true,
+                onPressed: (alreadyOwnedSurface || canAfford)
+                    ? () {
+                        if (furn != null) {
+                          final turns = _previewRotation % 4;
+                          final beforeIds = c.state.placedFurniture
+                              .map((f) => f.instanceId)
+                              .toSet();
+                          final ok = c.buyFurniture(
+                            furn.id,
+                            preferredGx: spot?.$1,
+                            preferredGy: spot?.$2,
+                          );
+                          if (ok) {
+                            widget.audio.playCoin();
+                            widget.audio.playWoodThud();
+                            if (turns > 0) {
+                              final added = c.state.placedFurniture
+                                  .where(
+                                    (f) => !beforeIds.contains(f.instanceId),
+                                  )
+                                  .firstOrNull;
+                              if (added != null) {
+                                for (var i = 0; i < turns; i++) {
+                                  if (!c.rotateFurniture(added.instanceId)) {
+                                    break;
+                                  }
+                                }
+                              }
+                            }
+                            setState(() => _previewRotation = 0);
+                          }
+                        } else {
+                          final ok = c.buySurface(surf!.id);
+                          if (ok) {
+                            widget.audio.playCoin();
+                          }
+                        }
+                      }
+                    : null,
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildArrangeBar(GameController c, GameState state) {
-    final hasSelection = _selectedFurnitureInstanceId != null;
-
-    return CozyCard(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      borderColor: CozyPalette.sage,
-      color: CozyPalette.cardSurface.withValues(alpha: 0.96),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            _selectedFurnitureName(state),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w800,
-              color: CozyPalette.cocoaInk,
-            ),
+  void _openMoveRoomSheet(GameController c, PlacedFurniture placed) {
+    final otherRooms = c.unlockedRooms
+        .where((r) => r != placed.room)
+        .toList();
+    if (otherRooms.isEmpty) {
+      widget.audio.playWoodThud();
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: CozyPalette.cream,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: CozyPalette.softBorder, width: 1.4),
           ),
-          const SizedBox(height: 6),
-          Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: CozyPrimaryButton(
-                  label: 'Rotate',
-                  icon: Icons.rotate_right_rounded,
-                  compact: true,
-                  backgroundColor: CozyPalette.honeyWood,
-                  onPressed: hasSelection
-                      ? () {
-                          widget.audio.playTap();
-                          c.rotateFurniture(_selectedFurnitureInstanceId!);
-                        }
-                      : null,
+              const Text(
+                'Move to Room',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: CozyPalette.cocoaInk,
                 ),
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: CozyPrimaryButton(
-                  label: 'Store',
-                  icon: Icons.inventory_2_rounded,
-                  compact: true,
-                  backgroundColor: CozyPalette.peach,
-                  foregroundColor: CozyPalette.cocoaInk,
-                  onPressed: hasSelection
-                      ? () {
-                          widget.audio.playTap();
-                          c.storeFurniture(_selectedFurnitureInstanceId!);
-                          setState(() => _selectedFurnitureInstanceId = null);
+              const SizedBox(height: 10),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final room in otherRooms)
+                    CozyPrimaryButton(
+                      label: '${room.emoji} ${room.shortLabel}',
+                      compact: true,
+                      backgroundColor: CozyPalette.sage,
+                      onPressed: () {
+                        Navigator.of(sheetContext).pop();
+                        final moved = c.moveFurnitureToRoom(
+                          placed.instanceId,
+                          room,
+                        );
+                        if (moved) {
+                          widget.audio.playWoodThud();
+                          c.setActiveRoom(room);
+                        } else {
+                          widget.audio.playWoodThud();
+                          setState(() => _arrangeShakeTick++);
                         }
-                      : null,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: CozyPrimaryButton(
-                  label: 'Done',
-                  icon: Icons.check_rounded,
-                  compact: true,
-                  backgroundColor: CozyPalette.sage,
-                  onPressed: () {
-                    widget.audio.playTap();
-                    setState(() {
-                      _buildMode = false;
-                      _selectedFurnitureInstanceId = null;
-                    });
-                  },
-                ),
+                      },
+                    ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildArrangeBar(GameController c, GameState state) {
+    final selectedId = _selectedFurnitureInstanceId;
+    final selectedPlaced = selectedId == null
+        ? null
+        : state.placedFurniture
+            .where((f) => f.instanceId == selectedId)
+            .firstOrNull;
+    final hasSelection = selectedPlaced != null;
+
+    return TweenAnimationBuilder<double>(
+      key: ValueKey('arrange_shake_$_arrangeShakeTick'),
+      tween: Tween(begin: 0.0, end: _arrangeShakeTick == 0 ? 0.0 : 1.0),
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOut,
+      builder: (context, t, child) {
+        final dx = _arrangeShakeTick == 0
+            ? 0.0
+            : (1.0 - t) * 7.0 * ((t * 16).round().isEven ? 1.0 : -1.0);
+        return Transform.translate(offset: Offset(dx, 0), child: child);
+      },
+      child: CozyCard(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        borderColor: CozyPalette.sage,
+        color: CozyPalette.cardSurface.withValues(alpha: 0.96),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _selectedFurnitureName(state),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: CozyPalette.cocoaInk,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: CozyPrimaryButton(
+                    label: 'Rotate',
+                    icon: Icons.rotate_right_rounded,
+                    compact: true,
+                    backgroundColor: CozyPalette.honeyWood,
+                    onPressed: hasSelection
+                        ? () {
+                            final rotated = c.rotateFurniture(
+                              selectedPlaced.instanceId,
+                            );
+                            if (rotated) {
+                              widget.audio.playTap();
+                            } else {
+                              widget.audio.playWoodThud();
+                              setState(() => _arrangeShakeTick++);
+                            }
+                          }
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: CozyPrimaryButton(
+                    label: 'Room',
+                    icon: Icons.meeting_room_rounded,
+                    compact: true,
+                    backgroundColor: CozyPalette.skyBlue,
+                    foregroundColor: CozyPalette.cocoaInk,
+                    onPressed: hasSelection
+                        ? () {
+                            widget.audio.playTap();
+                            _openMoveRoomSheet(c, selectedPlaced);
+                          }
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: CozyPrimaryButton(
+                    label: 'Store',
+                    icon: Icons.inventory_2_rounded,
+                    compact: true,
+                    backgroundColor: CozyPalette.peach,
+                    foregroundColor: CozyPalette.cocoaInk,
+                    onPressed: hasSelection
+                        ? () {
+                            widget.audio.playWoodThud();
+                            c.storeFurniture(selectedPlaced.instanceId);
+                            setState(() => _selectedFurnitureInstanceId = null);
+                          }
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: CozyPrimaryButton(
+                    label: 'Done',
+                    icon: Icons.check_rounded,
+                    compact: true,
+                    backgroundColor: CozyPalette.sage,
+                    onPressed: () {
+                      widget.audio.playTap();
+                      setState(() {
+                        _buildMode = false;
+                        _selectedFurnitureInstanceId = null;
+                      });
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2032,12 +2546,14 @@ class _HudIconButton extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.tint,
+    this.size = 38.0,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
   final Color? tint;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -2050,15 +2566,15 @@ class _HudIconButton extends StatelessWidget {
           customBorder: const CircleBorder(),
           onTap: onTap,
           child: Container(
-            width: 30,
-            height: 30,
+            width: size,
+            height: size,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(color: CozyPalette.softBorder),
             ),
             child: Icon(
               icon,
-              size: 16,
+              size: size < 36 ? 16.5 : 18,
               color: tint ?? CozyPalette.cocoaInk,
             ),
           ),
@@ -2435,6 +2951,27 @@ class _DockedPanelRoute extends OverlayRoute<void> {
         canSizeOverlay: true,
       ),
     ];
+  }
+}
+
+/// Subtle right-edge scroll fade hint for horizontal HUD and room-switcher strips.
+class _HomeRightEdgeFade extends StatelessWidget {
+  const _HomeRightEdgeFade({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [Colors.white, Colors.white, Colors.transparent],
+        stops: [0.0, 0.89, 1.0],
+      ).createShader(bounds),
+      child: child,
+    );
   }
 }
 

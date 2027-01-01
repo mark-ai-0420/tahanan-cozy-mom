@@ -44,15 +44,22 @@ class SaveLoadResult {
 /// Atomic dual-key save repository (`tahanan_save_v1` + `tahanan_save_v1_backup`).
 /// Never throws on malformed or corrupted JSON — falls back to backup, then null.
 class SaveRepository {
-  SaveRepository({SaveKeyValueStore? store, SharedPreferences? prefs})
-      : _store = store ?? (prefs != null ? SharedPreferencesSaveStore(prefs) : null);
+  SaveRepository({
+    SaveKeyValueStore? store,
+    SharedPreferences? prefs,
+    DateTime Function()? clock,
+  })  : _store =
+            store ?? (prefs != null ? SharedPreferencesSaveStore(prefs) : null),
+        _clock = clock ?? DateTime.now;
 
   static const String primaryKey = 'tahanan_save_v1';
   static const String backupKey = 'tahanan_save_v1_backup';
 
   SaveKeyValueStore? _store;
+  final DateTime Function() _clock;
   DateTime? _lastSaveTimestamp;
   bool _lastLoadRecoveredFromBackup = false;
+  Future<void> _saveChain = Future<void>.value();
 
   DateTime? get lastSaveTimestamp => _lastSaveTimestamp;
   bool get lastLoadRecoveredFromBackup => _lastLoadRecoveredFromBackup;
@@ -77,7 +84,14 @@ class SaveRepository {
 
   /// Atomically promotes the previous valid primary into backup, then writes
   /// the new JSON payload to primary (and seeds backup if empty).
-  Future<bool> save(GameState state) async {
+  /// Serialized via [_saveChain] so concurrent saves never interleave.
+  Future<bool> save(GameState state) {
+    final completer = _saveChain.then((_) => _writeSave(state));
+    _saveChain = completer.then((_) {}, onError: (_) {});
+    return completer;
+  }
+
+  Future<bool> _writeSave(GameState state) async {
     try {
       final store = await _ensureStore();
       final encoded = jsonEncode(state.toJson());
@@ -94,7 +108,7 @@ class SaveRepository {
       }
 
       if (primaryWritten) {
-        _lastSaveTimestamp = DateTime.now();
+        _lastSaveTimestamp = _clock();
       }
       return primaryWritten;
     } catch (_) {
@@ -106,6 +120,7 @@ class SaveRepository {
   /// the primary payload is missing or corrupted. Never throws.
   Future<SaveLoadResult> load() async {
     try {
+      await _saveChain;
       final store = await _ensureStore();
       final primaryRaw = store.getString(primaryKey);
       final backupRaw = store.getString(backupKey);
@@ -147,17 +162,21 @@ class SaveRepository {
     }
   }
 
-  /// Clears both primary and backup slots.
+  /// Clears both primary and backup slots after pending saves settle.
   Future<void> clear() async {
-    try {
-      final store = await _ensureStore();
-      await store.remove(primaryKey);
-      await store.remove(backupKey);
-      _lastSaveTimestamp = null;
-      _lastLoadRecoveredFromBackup = false;
-    } catch (_) {
-      // Ignore storage clear errors so reset remains safe.
-    }
+    final op = _saveChain.then((_) async {
+      try {
+        final store = await _ensureStore();
+        await store.remove(primaryKey);
+        await store.remove(backupKey);
+        _lastSaveTimestamp = null;
+        _lastLoadRecoveredFromBackup = false;
+      } catch (_) {
+        // Ignore storage clear errors so reset remains safe.
+      }
+    });
+    _saveChain = op;
+    await op;
   }
 
   GameState? _tryDecode(String? raw) {
@@ -166,9 +185,10 @@ class SaveRepository {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
-      if (!map.containsKey('schemaVersion') &&
-          !map.containsKey('momStats') &&
-          !map.containsKey('day')) {
+      if (!map.containsKey('momStats') ||
+          !map.containsKey('finance') ||
+          !map.containsKey('day') ||
+          !map.containsKey('placedFurniture')) {
         return null;
       }
       return GameState.fromJson(map);

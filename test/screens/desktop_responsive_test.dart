@@ -155,7 +155,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(controller.previewFurniture, isNotNull);
       expect(find.byType(DecorShopSheet), findsOneWidget);
-      expect(find.text('Live room preview'), findsOneWidget);
+      expect(find.textContaining('Preview tile ('), findsOneWidget);
       expect(find.text('Cancel'), findsOneWidget);
       _expectNoError(tester);
 
@@ -183,6 +183,9 @@ void main() {
       addTearDown(controller.dispose);
       addTearDown(audio.dispose);
 
+      // Pause sim clock so advancing the focus timer does not trigger 11 PM summary.
+      controller.togglePause();
+
       await tester.pumpWidget(
         _wrap(HomeScreen(controller: controller, audio: audio)),
       );
@@ -198,6 +201,16 @@ void main() {
       expect(find.text('Exit Zen'), findsOneWidget);
       _expectNoError(tester);
 
+      // Claim stays disabled before 50% elapsed time.
+      await tester.tap(find.text('Claim'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.state.focusSessionsCompleted, 0);
+
+      // Switch to 15m preset, start timer, advance past 50% (450s), then Claim.
+      await tester.tap(find.text('15m'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Start'));
+      await tester.pump(const Duration(seconds: 451));
       await tester.tap(find.text('Claim'));
       await tester.pump(const Duration(milliseconds: 150));
       expect(controller.state.focusSessionsCompleted, 1);
@@ -240,7 +253,8 @@ void main() {
     expect(find.byType(WelcomeBackDialog), findsOneWidget);
     expect(find.text('Welcome Back to Tahanan! 🏡'), findsOneWidget);
     expect(find.textContaining('3h 15m'), findsOneWidget);
-    expect(find.text('Live · Next'), findsOneWidget);
+    expect(find.text('Live'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
     _expectNoError(tester);
 
     await tester.tap(find.text('Back to Home'));
@@ -271,10 +285,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 120));
 
-    expect(find.text('Live · Next'), findsOneWidget);
+    expect(find.text('Live'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
     expect(find.byIcon(Icons.skip_next_rounded), findsOneWidget);
     final beforeMin = controller.state.minuteOfDay;
-    await tester.tap(find.text('Live · Next'));
+    await tester.tap(find.text('Next'));
     await tester.pump(const Duration(milliseconds: 120));
     expect(controller.state.minuteOfDay, greaterThan(beforeMin));
     _expectNoError(tester);

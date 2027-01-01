@@ -639,4 +639,266 @@ void main() {
       expect(find.text('🍅'), findsOneWidget);
     });
   });
+
+  group('Rendering v5.0.0 upgrades', () {
+    test('CharacterPainter.truncateGraphemes never splits emojis', () {
+      const text = 'Hi 👋🏽 mama! 🏡🍲✨';
+      final truncated = CharacterPainter.truncateGraphemes(text, 6);
+      expect(truncated.characters.length, equals(6));
+      expect(truncated.endsWith('…'), isTrue);
+      // Should keep complete waving hand + skin tone modifier intact
+      expect(truncated, contains('👋🏽'));
+    });
+
+    test('LightingOverlay backdropColors and windowSkyColors are continuous at 7:00 AM', () {
+      final (bTopBefore, bBotBefore) = LightingOverlay.backdropColors(419, 0.85);
+      final (bTopAt, bBotAt) = LightingOverlay.backdropColors(420, 0.85);
+      final (bTopAfter, bBotAfter) = LightingOverlay.backdropColors(421, 0.85);
+      expect((bTopAt.r - bTopBefore.r).abs(), lessThan(0.02));
+      expect((bTopAt.g - bTopBefore.g).abs(), lessThan(0.02));
+      expect((bBotAt.b - bBotBefore.b).abs(), lessThan(0.02));
+      expect((bTopAfter.r - bTopAt.r).abs(), lessThan(0.02));
+      expect((bBotAfter.g - bBotAt.g).abs(), lessThan(0.02));
+
+      final (wBefore, _) = LightingOverlay.windowSkyColors(389);
+      final (wAt, _) = LightingOverlay.windowSkyColors(390);
+      expect((wAt.r - wBefore.r).abs(), lessThan(0.03));
+      expect((wAt.g - wBefore.g).abs(), lessThan(0.03));
+    });
+
+    test('LightingOverlay respects LampAnchor.color tinting', () async {
+      Future<(int, int, int)> sampleRgb(Color tint) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        const size = Size(120, 120);
+        canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF1E1E2A));
+        LightingOverlay.paintRoomLighting(
+          canvas,
+          size,
+          minuteOfDay: 1380,
+          daylightFactor: 0.0,
+          nightWarmth: 1.0,
+          timeSeconds: 0.0,
+          lampAnchors: [
+            LampAnchor(position: const Offset(60, 60), radius: 50, color: tint, strength: 0.9),
+          ],
+        );
+        final img = await recorder.endRecording().toImage(120, 120);
+        final data = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        final off = (60 * 120 + 95) * 4; // outer halo ring
+        final rgb = (data.getUint8(off), data.getUint8(off + 1), data.getUint8(off + 2));
+        img.dispose();
+        return rgb;
+      }
+
+      final (_, _, blueWhenCool) = await sampleRgb(const Color(0xFF66CCFF));
+      final (_, _, blueWhenWarm) = await sampleRgb(const Color(0xFFFFB24F));
+      expect(blueWhenCool, greaterThan(blueWhenWarm + 15));
+    });
+
+    test('RoomActorController A* routes around appliances, clamps bounds, and runs Paolo arrival burst', () {
+      final controller = GameController();
+      final actors = RoomActorController();
+      actors.update(0.016, controller, 0.0);
+
+      // Out-of-bounds manual walk clamps strictly to 0..5 range
+      actors.walkMomTo(9.9, -4.2);
+      for (var i = 0; i < 80; i++) {
+        actors.update(0.08, controller, i * 0.08);
+      }
+      expect(actors.momX, inInclusiveRange(0.0, 5.99));
+      expect(actors.momY, inInclusiveRange(0.0, 5.99));
+
+      // Tapping Milo triggers waving pose
+      actors.notifyToddlerTapped();
+      actors.update(0.05, controller, 1.0);
+      expect(actors.toddlerPose, equals(ToddlerPose.waving));
+
+      // New chore activities map to distinct poses
+      controller.setMomActivity(MomActivity.washingDishes, targetGrid: (1.8, 1.5));
+      for (var i = 0; i < 50; i++) {
+        actors.update(0.08, controller, 2.0 + i * 0.08);
+      }
+      expect(actors.momPose, equals(CharacterPose.washingDishes));
+
+      controller.setMomActivity(MomActivity.tidyingToys, targetGrid: (2.8, 3.8));
+      for (var i = 0; i < 50; i++) {
+        actors.update(0.08, controller, 6.0 + i * 0.08);
+      }
+      expect(actors.momPose, equals(CharacterPose.tidyingToys));
+
+      // Paolo returningHome keeps work outfit until arriving home, then drops bag + heart burst + waves
+      controller.debugSetMinuteOfDay(1020);
+      actors.update(0.05, controller, 10.0);
+      expect(actors.husbandCarryingBag, isTrue);
+      expect(actors.husbandWearingWorkOutfit, isTrue);
+      expect(actors.toddlerPose, equals(ToddlerPose.waving));
+
+      for (var i = 0; i < 25; i++) {
+        actors.update(0.08, controller, 10.1 + i * 0.08);
+      }
+      expect(actors.husbandCarryingBag, isFalse);
+      expect(actors.husbandWearingWorkOutfit, isFalse);
+      expect(actors.husbandPose, equals(CharacterPose.waving));
+      expect(actors.consumePendingHeartBursts(), isNotEmpty);
+
+      // Room-specific idle routines for Paolo
+      controller.debugSetMinuteOfDay(1100); // eveningHome
+      controller.setActiveRoom(RoomId.living);
+      actors.update(0.1, controller, 20.0);
+      expect(actors.husbandPose, equals(CharacterPose.readingBook));
+      controller.setActiveRoom(RoomId.kitchen);
+      actors.update(0.1, controller, 20.1);
+      expect(actors.husbandPose, equals(CharacterPose.sippingKape));
+      controller.setActiveRoom(RoomId.bedroom);
+      actors.update(0.1, controller, 20.2);
+      expect(actors.husbandPose, equals(CharacterPose.idle));
+
+      controller.dispose();
+    });
+
+    test('FurniturePainter small surface tiers and ceiling pendant overlay pass', () async {
+      expect(FurniturePainter.isSmallSurfaceItem('table_lamp_peach'), isTrue);
+      expect(FurniturePainter.isSmallSurfaceItem('rice_cooker'), isTrue);
+      expect(FurniturePainter.isSmallSurfaceItem('air_fryer'), isTrue);
+      expect(FurniturePainter.isSmallSurfaceItem('classic_fridge'), isFalse);
+      expect(FurniturePainter.surfaceElevationFor('cozy_desk', 1.0), greaterThan(0));
+      expect(FurniturePainter.surfaceElevationFor('nightstand_rattan', 1.0), greaterThan(0));
+      expect(FurniturePainter.surfaceElevationFor('prep_counter', 1.0), greaterThan(0));
+
+      final iso = IsoMath.fitRoom(const Size(390, 440));
+      final rec = ui.PictureRecorder();
+      final anchor = FurniturePainter.paintPendantOverlay(
+        Canvas(rec),
+        iso,
+        gx: 4,
+        gy: 0,
+        primary: CozyPalette.warmAmber,
+        accent: CozyPalette.honeyWood,
+        timeSeconds: 1.5,
+        isLit: true,
+        breezeMultiplier: 2.0,
+      );
+      expect(anchor, isNotNull);
+      rec.endRecording().dispose();
+    });
+
+    test('IsometricRoomPainter shouldRepaint catches all v5 flags', () {
+      final controller = GameController();
+      final base = IsometricRoomPainter(
+        state: controller.state,
+        hasLaptop: false,
+        hasAutoClean: false,
+        daylightFactor: 0.8,
+        timeSeconds: 1.0,
+      );
+
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          toddlerFacingLeft: true,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          husbandFacingLeft: true,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          husbandCarryingBag: true,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          zenMode: true,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          weather: WeatherKind.rainy,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      expect(
+        IsometricRoomPainter(
+          state: controller.state,
+          hasLaptop: false,
+          hasAutoClean: false,
+          daylightFactor: 0.8,
+          timeSeconds: 1.0,
+          isLampLit: (_) => false,
+        ).shouldRepaint(base),
+        isTrue,
+      );
+      controller.dispose();
+    });
+
+    testWidgets('RoomViewport supports zenMode, rainy weather across rooms, and balcony sky parity', (tester) async {
+      final controller = GameController();
+      await tester.binding.setSurfaceSize(const Size(390, 440));
+      for (final room in [RoomId.living, RoomId.kitchen, RoomId.balcony]) {
+        controller.setActiveRoom(room);
+        for (final w in WeatherKind.values) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: RoomViewport(
+                  controller: controller,
+                  zenMode: w == WeatherKind.rainy,
+                  buildMode: w == WeatherKind.breezy,
+                ),
+              ),
+            ),
+          );
+          final painter = IsometricRoomPainter(
+            state: controller.state.copyWith(weather: w),
+            hasLaptop: true,
+            hasAutoClean: true,
+            daylightFactor: w == WeatherKind.sunny ? 0.9 : 0.2,
+            timeSeconds: 2.3,
+            zenMode: w == WeatherKind.rainy,
+            weather: w,
+            momBubble: 'Fresh warm sinigang! 🍲✨',
+            husbandBubble: 'Nandito na ako! 🏡',
+            toddlerBathing: true,
+          );
+          final rec = ui.PictureRecorder();
+          painter.paint(Canvas(rec), const Size(390, 440));
+          rec.endRecording().dispose();
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+      }
+      await tester.binding.setSurfaceSize(null);
+      controller.dispose();
+    });
+  });
 }

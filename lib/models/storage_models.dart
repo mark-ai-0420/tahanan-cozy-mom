@@ -157,8 +157,9 @@ class HomeStorageState {
     this.containers = const [],
     this.unpackedBag = const {},
     this.restocksCompleted = 0,
-    this.neatnessScore = 65,
+    this.neatnessScore = 50,
     this.unlockedRestockMemory = false,
+    this.restockRewardEligible = true,
   });
 
   final List<StorageContainerSlot> containers;
@@ -166,6 +167,7 @@ class HomeStorageState {
   final int restocksCompleted;
   final int neatnessScore;
   final bool unlockedRestockMemory;
+  final bool restockRewardEligible;
 
   int get unpackedCount =>
       unpackedBag.values.fold<int>(0, (sum, qty) => sum + (qty > 0 ? qty : 0));
@@ -177,14 +179,39 @@ class HomeStorageState {
     return null;
   }
 
+  /// Computes unified ingredient totals across all containers and [unpackedBag].
+  Map<String, int> computePantryTotals() => computePantryTotalsFrom(
+        containers: containers,
+        unpackedBag: unpackedBag,
+      );
+
+  /// Static helper summing positive ingredient quantities across bins & bayong.
+  static Map<String, int> computePantryTotalsFrom({
+    required List<StorageContainerSlot> containers,
+    required Map<String, int> unpackedBag,
+  }) {
+    final totals = <String, int>{};
+    for (final container in containers) {
+      container.storedItems.forEach((itemId, qty) {
+        if (qty > 0) totals[itemId] = (totals[itemId] ?? 0) + qty;
+      });
+    }
+    unpackedBag.forEach((itemId, qty) {
+      if (qty > 0) totals[itemId] = (totals[itemId] ?? 0) + qty;
+    });
+    return totals;
+  }
+
   /// Computes a cozy 0..100 neatness score based on ideal placements,
-  /// remaining unpacked groceries, and unlocked bonus organizers.
+  /// misplaced penalties (-6 each), unpacked groceries (-5 each), and
+  /// unlocked paid organizers (+10 each). Empty storage starts at 50.
   static int computeNeatnessScore({
     required List<StorageContainerSlot> containers,
     required Map<String, int> unpackedBag,
   }) {
     var totalStored = 0;
     var idealStored = 0;
+    var misplacedStored = 0;
     var unlockedExtras = 0;
     for (final container in containers) {
       if (container.unlocked && container.unlockPrice > 0) {
@@ -195,6 +222,8 @@ class HomeStorageState {
         totalStored += qty;
         if (container.isIdealFor(itemId)) {
           idealStored += qty;
+        } else {
+          misplacedStored += qty;
         }
       });
     }
@@ -202,15 +231,18 @@ class HomeStorageState {
       0,
       (sum, qty) => sum + (qty > 0 ? qty : 0),
     );
-    final idealRatio = totalStored == 0 ? 1.0 : idealStored / totalStored;
+    final baseScore = totalStored == 0
+        ? 50
+        : 50 + ((idealStored / totalStored) * 40).round();
     final unpackedPenalty = (unpackedTotal * 5).clamp(0, 40);
-    final extraBonus = (unlockedExtras * 5).clamp(0, 10);
-    return (50 + (idealRatio * 40).round() - unpackedPenalty + extraBonus)
+    final misplacedPenalty = (misplacedStored * 6).clamp(0, 40);
+    final extraBonus = (unlockedExtras * 10).clamp(0, 20);
+    return (baseScore - unpackedPenalty - misplacedPenalty + extraBonus)
         .clamp(0, 100);
   }
 
   /// Starter layout with 12 TikTok-style organizer containers and a Day 1
-  /// grocery bag ready to unpack right away.
+  /// grocery bag synced directly with pantry totals for Day 1 recipes.
   factory HomeStorageState.initial() {
     const starterContainers = <StorageContainerSlot>[
       // Freezer
@@ -220,9 +252,9 @@ class HomeStorageState {
         kind: ContainerKind.freezerMeatTub,
         title: 'Meat Tub',
         subtitle: 'Chicken, pork & beef',
-        capacity: 8,
+        capacity: 6,
         idealItemIds: ['chicken', 'pork', 'beef'],
-        storedItems: {'chicken': 1},
+        storedItems: {'chicken': 2},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_freezer_tub',
@@ -233,7 +265,7 @@ class HomeStorageState {
         kind: ContainerKind.freezerSeafoodTub,
         title: 'Seafood Tub',
         subtitle: 'Fish, salmon, shrimp & tuna',
-        capacity: 8,
+        capacity: 6,
         idealItemIds: ['fish', 'salmon', 'shrimp', 'tuna'],
         unlocked: true,
         unlockPrice: 0,
@@ -266,7 +298,7 @@ class HomeStorageState {
         kind: ContainerKind.eggDispenser,
         title: 'Rolling Egg Tray',
         subtitle: 'Auto-roll clear egg organizer',
-        capacity: 10,
+        capacity: 6,
         idealItemIds: ['eggs'],
         storedItems: {'eggs': 2},
         unlocked: true,
@@ -279,7 +311,7 @@ class HomeStorageState {
         kind: ContainerKind.veggieCrisper,
         title: 'Veggie Crisper',
         subtitle: 'Breathable leafy green bin',
-        capacity: 10,
+        capacity: 6,
         idealItemIds: [
           'malunggay',
           'sayote',
@@ -287,7 +319,7 @@ class HomeStorageState {
           'broccoli',
           'spinach',
         ],
-        storedItems: {'sayote': 1},
+        storedItems: {'sayote': 1, 'malunggay': 1},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_crisper_bin',
@@ -298,9 +330,9 @@ class HomeStorageState {
         kind: ContainerKind.fruitCrisper,
         title: 'Fruit & Produce Bin',
         subtitle: 'Sweet mangoes, saba & tomatoes',
-        capacity: 10,
+        capacity: 6,
         idealItemIds: ['mango', 'banana_saba', 'tomato', 'kalabasa'],
-        storedItems: {'banana_saba': 2},
+        storedItems: {'banana_saba': 2, 'tomato': 2},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_crisper_bin',
@@ -311,8 +343,9 @@ class HomeStorageState {
         kind: ContainerKind.milkDoorCaddy,
         title: 'Door Milk Caddy',
         subtitle: 'Chilled milk & drinks shelf',
-        capacity: 8,
+        capacity: 6,
         idealItemIds: ['milk'],
+        storedItems: {'milk': 1},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_milk_caddy',
@@ -337,9 +370,9 @@ class HomeStorageState {
         kind: ContainerKind.grainGlassJar,
         title: 'Rice & Oats Jars',
         subtitle: 'Airtight bamboo-lid glass jars',
-        capacity: 10,
+        capacity: 8,
         idealItemIds: ['rice', 'oats'],
-        storedItems: {'rice': 2},
+        storedItems: {'rice': 3, 'oats': 2},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_glass_jar',
@@ -350,9 +383,9 @@ class HomeStorageState {
         kind: ContainerKind.dryGoodsJar,
         title: 'Pasta & Tablea Jars',
         subtitle: 'Dry staples & sinigang mix',
-        capacity: 10,
+        capacity: 6,
         idealItemIds: ['pasta', 'cocoa', 'sampalok_mix'],
-        storedItems: {'cocoa': 1},
+        storedItems: {'cocoa': 2},
         unlocked: true,
         unlockPrice: 0,
         assetKey: 'container_glass_jar',
@@ -363,7 +396,7 @@ class HomeStorageState {
         kind: ContainerKind.homeSuppliesCaddy,
         title: 'Supplies Caddy',
         subtitle: 'Detergent & home care bin',
-        capacity: 8,
+        capacity: 6,
         idealItemIds: ['detergent'],
         unlocked: true,
         unlockPrice: 0,
@@ -375,7 +408,7 @@ class HomeStorageState {
         kind: ContainerKind.acrylicTurntable,
         title: 'Acrylic Turntable',
         subtitle: 'Spinning TikTok lazy Susan',
-        capacity: 10,
+        capacity: 8,
         idealItemIds: ['cocoa', 'sampalok_mix', 'oats', 'pasta', 'tomato'],
         unlocked: false,
         unlockPrice: 550,
@@ -385,9 +418,10 @@ class HomeStorageState {
 
     const starterBag = <String, int>{
       'eggs': 2,
+      'sayote': 1,
       'malunggay': 1,
-      'milk': 1,
       'mango': 1,
+      'milk': 1,
     };
 
     return HomeStorageState(
@@ -399,6 +433,7 @@ class HomeStorageState {
         unpackedBag: starterBag,
       ),
       unlockedRestockMemory: false,
+      restockRewardEligible: true,
     );
   }
 
@@ -408,6 +443,7 @@ class HomeStorageState {
     int? restocksCompleted,
     int? neatnessScore,
     bool? unlockedRestockMemory,
+    bool? restockRewardEligible,
   }) {
     return HomeStorageState(
       containers: containers ?? this.containers,
@@ -417,6 +453,8 @@ class HomeStorageState {
       neatnessScore: (neatnessScore ?? this.neatnessScore).clamp(0, 100),
       unlockedRestockMemory:
           unlockedRestockMemory ?? this.unlockedRestockMemory,
+      restockRewardEligible:
+          restockRewardEligible ?? this.restockRewardEligible,
     );
   }
 
@@ -426,6 +464,7 @@ class HomeStorageState {
         'restocksCompleted': restocksCompleted,
         'neatnessScore': neatnessScore,
         'unlockedRestockMemory': unlockedRestockMemory,
+        'restockRewardEligible': restockRewardEligible,
       };
 
   factory HomeStorageState.fromJson(Map<String, dynamic> json) {
@@ -454,10 +493,13 @@ class HomeStorageState {
       unpackedBag: cleanBag.isEmpty ? const {} : cleanBag,
       restocksCompleted:
           readInt(json, 'restocksCompleted', 0).clamp(0, 1000000),
-      neatnessScore: json.containsKey('neatnessScore')
-          ? readInt(json, 'neatnessScore', computedNeatness).clamp(0, 100)
-          : computedNeatness,
+      neatnessScore: computedNeatness,
       unlockedRestockMemory: readBool(json, 'unlockedRestockMemory'),
+      restockRewardEligible: readBool(
+        json,
+        'restockRewardEligible',
+        cleanBag.isNotEmpty,
+      ),
     );
   }
 }

@@ -98,6 +98,7 @@ class DaySummaryData {
     this.choresDone = 0,
     this.cashEarned = 0,
     this.cashSpent = 0,
+    this.xpEarnedToday = 0,
     this.loveGained = 0.0,
     this.toddlerHappinessAvg = 80.0,
     this.baonPacked = false,
@@ -113,6 +114,7 @@ class DaySummaryData {
   final int choresDone;
   final int cashEarned;
   final int cashSpent;
+  final int xpEarnedToday;
   final double loveGained;
   final double toddlerHappinessAvg;
   final bool baonPacked;
@@ -128,6 +130,7 @@ class DaySummaryData {
     int? choresDone,
     int? cashEarned,
     int? cashSpent,
+    int? xpEarnedToday,
     double? loveGained,
     double? toddlerHappinessAvg,
     bool? baonPacked,
@@ -143,6 +146,7 @@ class DaySummaryData {
       choresDone: choresDone ?? this.choresDone,
       cashEarned: cashEarned ?? this.cashEarned,
       cashSpent: cashSpent ?? this.cashSpent,
+      xpEarnedToday: xpEarnedToday ?? this.xpEarnedToday,
       loveGained: loveGained ?? this.loveGained,
       toddlerHappinessAvg: toddlerHappinessAvg ?? this.toddlerHappinessAvg,
       baonPacked: baonPacked ?? this.baonPacked,
@@ -162,6 +166,7 @@ class DaySummaryData {
         'choresDone': choresDone,
         'cashEarned': cashEarned,
         'cashSpent': cashSpent,
+        'xpEarnedToday': xpEarnedToday,
         'loveGained': loveGained,
         'toddlerHappinessAvg': toddlerHappinessAvg,
         'baonPacked': baonPacked,
@@ -179,6 +184,7 @@ class DaySummaryData {
       choresDone: readInt(json, 'choresDone', 0),
       cashEarned: readInt(json, 'cashEarned', 0),
       cashSpent: readInt(json, 'cashSpent', 0),
+      xpEarnedToday: readInt(json, 'xpEarnedToday', 0).clamp(0, 1000000),
       loveGained: readDouble(json, 'loveGained', 0.0),
       toddlerHappinessAvg: readDouble(json, 'toddlerHappinessAvg', 80.0),
       baonPacked: readBool(json, 'baonPacked'),
@@ -192,6 +198,25 @@ class DaySummaryData {
       ),
     );
   }
+}
+
+/// Ambient Philippine weather state affecting atmosphere and balcony plants.
+enum WeatherKind {
+  sunny,
+  breezy,
+  rainy;
+
+  String get label => switch (this) {
+        WeatherKind.sunny => 'Sunny',
+        WeatherKind.breezy => 'Breezy',
+        WeatherKind.rainy => 'Rainy',
+      };
+
+  String get emoji => switch (this) {
+        WeatherKind.sunny => '☀️',
+        WeatherKind.breezy => '🍃',
+        WeatherKind.rainy => '🌧️',
+      };
 }
 
 /// Time progression style: fast playable days or real-clock cozy check-ins.
@@ -238,6 +263,8 @@ class GameSettings {
   const GameSettings({
     this.bgmEnabled = true,
     this.sfxEnabled = true,
+    this.ambientEnabled = true,
+    this.weatherEnabled = true,
     this.bgmVolume = 0.35,
     this.sfxVolume = 0.65,
     this.nightWarmth = 0.85,
@@ -246,6 +273,8 @@ class GameSettings {
 
   final bool bgmEnabled;
   final bool sfxEnabled;
+  final bool ambientEnabled;
+  final bool weatherEnabled;
   final double bgmVolume;
   final double sfxVolume;
   /// Controls warm amber glow strength at night (0.5 .. 1.0).
@@ -255,6 +284,8 @@ class GameSettings {
   GameSettings copyWith({
     bool? bgmEnabled,
     bool? sfxEnabled,
+    bool? ambientEnabled,
+    bool? weatherEnabled,
     double? bgmVolume,
     double? sfxVolume,
     double? nightWarmth,
@@ -263,6 +294,8 @@ class GameSettings {
     return GameSettings(
       bgmEnabled: bgmEnabled ?? this.bgmEnabled,
       sfxEnabled: sfxEnabled ?? this.sfxEnabled,
+      ambientEnabled: ambientEnabled ?? this.ambientEnabled,
+      weatherEnabled: weatherEnabled ?? this.weatherEnabled,
       bgmVolume: (bgmVolume ?? this.bgmVolume).clamp(0.0, 1.0),
       sfxVolume: (sfxVolume ?? this.sfxVolume).clamp(0.0, 1.0),
       nightWarmth: (nightWarmth ?? this.nightWarmth).clamp(0.5, 1.0),
@@ -273,6 +306,8 @@ class GameSettings {
   Map<String, dynamic> toJson() => {
         'bgmEnabled': bgmEnabled,
         'sfxEnabled': sfxEnabled,
+        'ambientEnabled': ambientEnabled,
+        'weatherEnabled': weatherEnabled,
         'bgmVolume': bgmVolume,
         'sfxVolume': sfxVolume,
         'nightWarmth': nightWarmth,
@@ -283,6 +318,8 @@ class GameSettings {
     return GameSettings(
       bgmEnabled: readBool(json, 'bgmEnabled', true),
       sfxEnabled: readBool(json, 'sfxEnabled', true),
+      ambientEnabled: readBool(json, 'ambientEnabled', true),
+      weatherEnabled: readBool(json, 'weatherEnabled', true),
       bgmVolume: readDouble(json, 'bgmVolume', 0.35).clamp(0.0, 1.0),
       sfxVolume: readDouble(json, 'sfxVolume', 0.65).clamp(0.0, 1.0),
       nightWarmth: readDouble(json, 'nightWarmth', 0.85).clamp(0.5, 1.0),
@@ -293,6 +330,32 @@ class GameSettings {
       ),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is GameSettings &&
+        other.bgmEnabled == bgmEnabled &&
+        other.sfxEnabled == sfxEnabled &&
+        other.ambientEnabled == ambientEnabled &&
+        other.weatherEnabled == weatherEnabled &&
+        other.bgmVolume == bgmVolume &&
+        other.sfxVolume == sfxVolume &&
+        other.nightWarmth == nightWarmth &&
+        other.pacingMode == pacingMode;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        bgmEnabled,
+        sfxEnabled,
+        ambientEnabled,
+        weatherEnabled,
+        bgmVolume,
+        sfxVolume,
+        nightWarmth,
+        pacingMode,
+      );
 }
 
 /// Player character stats & level progression.
@@ -405,6 +468,7 @@ class GameState {
     this.choresDoneToday = 0,
     this.cashEarnedToday = 0,
     this.cashSpentToday = 0,
+    this.xpEarnedToday = 0,
     this.loveGainedToday = 0.0,
     this.billPaidOnTimeToday = false,
     this.deliveryReceivedTodayCount = 0,
@@ -417,8 +481,13 @@ class GameState {
     this.wateredPlantIdsToday = const [],
     this.lastActiveEpochMs = 0,
     this.focusSessionsCompleted = 0,
+    this.focusClaimsToday = 0,
+    this.checkInClockOffsetMinutes = 0,
+    this.weather = WeatherKind.sunny,
     this.storage = const HomeStorageState(),
   });
+
+  static const int maxFocusClaimsPerDay = 4;
 
   final int schemaVersion;
   final bool hasCompletedOnboarding;
@@ -453,6 +522,7 @@ class GameState {
   final int choresDoneToday;
   final int cashEarnedToday;
   final int cashSpentToday;
+  final int xpEarnedToday;
   final double loveGainedToday;
   final bool billPaidOnTimeToday;
   final int deliveryReceivedTodayCount;
@@ -469,11 +539,29 @@ class GameState {
   final int lastActiveEpochMs;
   /// Lifetime count of completed Cozy Focus companion sessions.
   final int focusSessionsCompleted;
+  /// Daily count of Cozy Focus reward claims (capped at [maxFocusClaimsPerDay]).
+  final int focusClaimsToday;
+  /// Offset from real wall-clock minute used by Cozy Check-In period skipping.
+  final int checkInClockOffsetMinutes;
+  /// Current ambient weather state.
+  final WeatherKind weather;
   /// TikTok-style Freezer, Refrigerator, and Pantry container state.
   final HomeStorageState storage;
 
+  int get remainingFocusClaimsToday =>
+      (maxFocusClaimsPerDay - focusClaimsToday).clamp(0, maxFocusClaimsPerDay);
+  bool get canClaimFocusToday => focusClaimsToday < maxFocusClaimsPerDay;
+
+  /// Sum of unpaid household bills due within the next 3 days (inclusive).
+  int get unpaidDueSoonTotal => finance.bills
+      .where((b) => !b.isPaid && b.dueDay <= day + 3)
+      .fold<int>(0, (sum, b) => sum + b.amount);
+
+  /// Wallet cash minus unpaid bills due soon, helping avoid cash crunches.
+  int get safeToSpendCash => finance.cash - unpaidDueSoonTotal;
+
   /// Rich starter home state with non-overlapping 6x6 furniture, warm lamps,
-  /// starter pantry, Lola's welcome chat, bills, chores, and 3 starter quests.
+  /// unified storage/pantry, Lola's welcome chat, bills, chores, and 3 starter quests.
   factory GameState.initial({
     String momName = 'Maya',
     String toddlerName = 'Milo',
@@ -516,7 +604,7 @@ class GameState {
         itemId: 'table_lamp_peach',
         room: RoomId.living,
         gridX: 4,
-        gridY: 1,
+        gridY: 0,
       ),
       const PlacedFurniture(
         instanceId: 'st_living_coffee',
@@ -765,6 +853,8 @@ class GameState {
       ),
     ];
 
+    final starterStorage = HomeStorageState.initial();
+
     return GameState(
       hasCompletedOnboarding: hasCompletedOnboarding,
       placedFurniture: starterFurniture,
@@ -787,26 +877,7 @@ class GameState {
         RoomId.nursery: 'floor_honey_wood',
         RoomId.balcony: 'floor_honey_wood',
       },
-      pantry: const {
-        'malunggay': 4,
-        'sayote': 3,
-        'kangkong': 3,
-        'tomato': 4,
-        'banana_saba': 4,
-        'kalabasa': 2,
-        'mango': 2,
-        'chicken': 3,
-        'eggs': 6,
-        'fish': 2,
-        'tuna': 2,
-        'rice': 6,
-        'oats': 3,
-        'cocoa': 2,
-        'pasta': 2,
-        'milk': 3,
-        'sampalok_mix': 2,
-        'detergent': 2,
-      },
+      pantry: starterStorage.computePantryTotals(),
       dailyDealItemIds: const ['malunggay', 'chicken', 'banana_saba'],
       chores: starterChores,
       quests: starterQuests,
@@ -822,8 +893,8 @@ class GameState {
         moodBubble: 'Play, Mama! 😊',
       ),
       finance: FinanceState(
-        cash: 4800,
-        totalEarned: 4800,
+        cash: 2200,
+        totalEarned: 2200,
         totalSpent: 0,
         paydayIntervalDays: 3,
         nextPaydayDay: 3,
@@ -836,14 +907,14 @@ class GameState {
             minuteOfDay: 420,
             title: 'Starter Household Budget',
             category: 'Allowance',
-            amount: 4800,
+            amount: 2200,
             isIncome: true,
           ),
         ],
         savingsGoal: const SavingsGoal(
           title: 'Cozy Laptop Fund',
           targetAmount: 3200,
-          currentSaved: 1200,
+          currentSaved: 600,
         ),
       ),
       phone: PhoneState(
@@ -868,7 +939,7 @@ class GameState {
         name: momName,
         outfitColorHex: outfitColorHex,
       ),
-      storage: HomeStorageState.initial(),
+      storage: starterStorage,
     );
   }
 
@@ -904,6 +975,7 @@ class GameState {
     int? choresDoneToday,
     int? cashEarnedToday,
     int? cashSpentToday,
+    int? xpEarnedToday,
     double? loveGainedToday,
     bool? billPaidOnTimeToday,
     int? deliveryReceivedTodayCount,
@@ -916,6 +988,9 @@ class GameState {
     List<String>? wateredPlantIdsToday,
     int? lastActiveEpochMs,
     int? focusSessionsCompleted,
+    int? focusClaimsToday,
+    int? checkInClockOffsetMinutes,
+    WeatherKind? weather,
     HomeStorageState? storage,
   }) {
     final resolvedLastActive = lastActiveEpochMs ?? this.lastActiveEpochMs;
@@ -953,6 +1028,7 @@ class GameState {
       choresDoneToday: choresDoneToday ?? this.choresDoneToday,
       cashEarnedToday: cashEarnedToday ?? this.cashEarnedToday,
       cashSpentToday: cashSpentToday ?? this.cashSpentToday,
+      xpEarnedToday: (xpEarnedToday ?? this.xpEarnedToday).clamp(0, 1000000),
       loveGainedToday: loveGainedToday ?? this.loveGainedToday,
       billPaidOnTimeToday: billPaidOnTimeToday ?? this.billPaidOnTimeToday,
       deliveryReceivedTodayCount:
@@ -972,6 +1048,11 @@ class GameState {
       focusSessionsCompleted:
           (focusSessionsCompleted ?? this.focusSessionsCompleted)
               .clamp(0, 1000000),
+      focusClaimsToday: (focusClaimsToday ?? this.focusClaimsToday).clamp(0, 99),
+      checkInClockOffsetMinutes:
+          (checkInClockOffsetMinutes ?? this.checkInClockOffsetMinutes)
+              .clamp(-1439, 1439),
+      weather: weather ?? this.weather,
       storage: storage ?? this.storage,
     );
   }
@@ -1007,6 +1088,7 @@ class GameState {
         'choresDoneToday': choresDoneToday,
         'cashEarnedToday': cashEarnedToday,
         'cashSpentToday': cashSpentToday,
+        'xpEarnedToday': xpEarnedToday,
         'loveGainedToday': loveGainedToday,
         'billPaidOnTimeToday': billPaidOnTimeToday,
         'deliveryReceivedTodayCount': deliveryReceivedTodayCount,
@@ -1019,8 +1101,22 @@ class GameState {
         'wateredPlantIdsToday': wateredPlantIdsToday,
         'lastActiveEpochMs': lastActiveEpochMs,
         'focusSessionsCompleted': focusSessionsCompleted,
+        'focusClaimsToday': focusClaimsToday,
+        'checkInClockOffsetMinutes': checkInClockOffsetMinutes,
+        'weather': weather.name,
         'storage': storage.toJson(),
       };
+
+  static RoomId? _tryParseRoomId(Object? raw) {
+    if (raw is String) {
+      for (final room in RoomId.values) {
+        if (room.name == raw) return room;
+      }
+    } else if (raw is int && raw >= 0 && raw < RoomId.values.length) {
+      return RoomId.values[raw];
+    }
+    return null;
+  }
 
   factory GameState.fromJson(Map<String, dynamic> json) {
     final fallback = GameState.initial();
@@ -1028,8 +1124,8 @@ class GameState {
     final wallMap = <RoomId, String>{};
     if (rawWallpapers != null) {
       rawWallpapers.forEach((k, v) {
-        final room = readEnum(RoomId.values, k, RoomId.living);
-        if (v != null) wallMap[room] = v.toString();
+        final room = _tryParseRoomId(k);
+        if (room != null && v != null) wallMap[room] = v.toString();
       });
     }
     for (final room in RoomId.values) {
@@ -1040,8 +1136,8 @@ class GameState {
     final floorMap = <RoomId, String>{};
     if (rawFloorings != null) {
       rawFloorings.forEach((k, v) {
-        final room = readEnum(RoomId.values, k, RoomId.living);
-        if (v != null) floorMap[room] = v.toString();
+        final room = _tryParseRoomId(k);
+        if (room != null && v != null) floorMap[room] = v.toString();
       });
     }
     for (final room in RoomId.values) {
@@ -1073,6 +1169,12 @@ class GameState {
     final storageMap = readMap(json, 'storage');
 
     final ownedSurfaces = readStringList(json, 'ownedSurfaceIds');
+    final resolvedStorage = storageMap == null
+        ? HomeStorageState.initial()
+        : HomeStorageState.fromJson(storageMap);
+    final resolvedPantry = storageMap != null
+        ? resolvedStorage.computePantryTotals()
+        : readStringIntMap(json, 'pantry');
 
     return GameState(
       schemaVersion: readInt(json, 'schemaVersion', 1),
@@ -1097,7 +1199,7 @@ class GameState {
           : ownedSurfaces,
       roomWallpapers: wallMap,
       roomFloorings: floorMap,
-      pantry: readStringIntMap(json, 'pantry'),
+      pantry: resolvedPantry,
       cookedDishes: readObjectList(json, 'cookedDishes')
           .map(CookedDish.fromJson)
           .toList(),
@@ -1125,6 +1227,7 @@ class GameState {
       choresDoneToday: readInt(json, 'choresDoneToday', 0),
       cashEarnedToday: readInt(json, 'cashEarnedToday', 0),
       cashSpentToday: readInt(json, 'cashSpentToday', 0),
+      xpEarnedToday: readInt(json, 'xpEarnedToday', 0).clamp(0, 1000000),
       loveGainedToday: readDouble(json, 'loveGainedToday', 0.0),
       billPaidOnTimeToday: readBool(json, 'billPaidOnTimeToday'),
       deliveryReceivedTodayCount: readInt(json, 'deliveryReceivedTodayCount', 0),
@@ -1135,12 +1238,19 @@ class GameState {
       roboWalisAutoCleanBuffer: readDouble(json, 'roboWalisAutoCleanBuffer'),
       lampOverrides: lampOverridesMap.isEmpty ? const {} : lampOverridesMap,
       wateredPlantIdsToday: readStringList(json, 'wateredPlantIdsToday'),
-      lastActiveEpochMs: readInt(json, 'lastActiveEpochMs', 0).clamp(0, 8640000000000000),
+      lastActiveEpochMs:
+          readInt(json, 'lastActiveEpochMs', 0).clamp(0, 8640000000000000),
       focusSessionsCompleted:
           readInt(json, 'focusSessionsCompleted', 0).clamp(0, 1000000),
-      storage: storageMap == null
-          ? HomeStorageState.initial()
-          : HomeStorageState.fromJson(storageMap),
+      focusClaimsToday: readInt(json, 'focusClaimsToday', 0).clamp(0, 99),
+      checkInClockOffsetMinutes:
+          readInt(json, 'checkInClockOffsetMinutes', 0).clamp(-1439, 1439),
+      weather: readEnum(
+        WeatherKind.values,
+        json['weather'],
+        WeatherKind.sunny,
+      ),
+      storage: resolvedStorage,
     );
   }
 }

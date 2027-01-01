@@ -45,7 +45,14 @@ Future<GameController> _makeLoadedController({
     );
   }
   if (buyLaptop) {
-    controller.buyAppliance('cozy_laptop');
+    final seeded = controller.state.copyWith(
+      momStats: controller.state.momStats.copyWith(level: 2),
+      finance: controller.state.finance.copyWith(cash: 6000),
+    );
+    await repo.save(seeded);
+    await controller.loadGame();
+    final bought = controller.buyAppliance('cozy_laptop');
+    assert(bought, 'Expected cozy_laptop purchase to succeed in test helper');
   }
   return controller;
 }
@@ -85,12 +92,6 @@ void main() {
 
       expect(find.text('Tahanan'), findsOneWidget);
       expect(find.text('Continue Family'), findsNothing);
-      expect(tester.takeException(), isNull);
-
-      await tester.ensureVisible(find.text('Start New Family'));
-      await tester.tap(find.text('Start New Family'));
-      await tester.pumpAndSettle();
-
       expect(find.text('Meet Your Cozy Family'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
@@ -190,14 +191,14 @@ void main() {
 
       // Switch to Budget tab
       await tester.tap(find.text('Budget'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Spending Breakdown'), findsOneWidget);
       expect(find.text('Recent Ledger'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Switch to Grocery tab & pin recipe
       await tester.tap(find.text('Grocery'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Pin Recipes for Meal Planning'), findsOneWidget);
       final sinigangFinder = find.text('Sinigang na Baboy');
       await tester.scrollUntilVisible(
@@ -223,8 +224,13 @@ void main() {
 
       // Switch to Goals tab
       await tester.tap(find.text('Goals'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Home Upgrade Roadmap'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Appliances Wishlist'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Appliances Wishlist'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -473,7 +479,12 @@ void main() {
 
       // Budget tab scroll
       await tester.tap(find.text('Budget'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Spending Breakdown'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Spending Breakdown'), findsOneWidget);
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -400));
       await tester.pumpAndSettle();
@@ -481,7 +492,7 @@ void main() {
 
       // Grocery tab scroll
       await tester.tap(find.text('Grocery'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Pin Recipes for Meal Planning'), findsOneWidget);
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -400));
       await tester.pumpAndSettle();
@@ -489,7 +500,7 @@ void main() {
 
       // Goals tab scroll
       await tester.tap(find.text('Goals'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
       expect(find.text('Home Upgrade Roadmap'), findsOneWidget);
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -400));
       await tester.pumpAndSettle();
@@ -540,19 +551,23 @@ void main() {
 
       // Messages tab
       await tester.tap(find.text('Messages'));
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, -300));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -300));
+      await tester.pump(const Duration(milliseconds: 260));
       expect(tester.takeException(), isNull);
 
       // Dates tab + cutscene overlay
       await tester.tap(find.text('Dates'));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
       final planBalconyFinder = find.text('Plan Balcony Coffee');
       await tester.scrollUntilVisible(
         planBalconyFinder,
         220,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: find.byType(Scrollable).last,
       );
       await tester.ensureVisible(planBalconyFinder);
       await tester.pump(const Duration(milliseconds: 150));
@@ -633,11 +648,6 @@ void main() {
       tester.getTopLeft(find.text('Tahanan')).dx,
       lessThan(tester.getTopLeft(find.text('Start New Family')).dx),
     );
-    expect(tester.takeException(), isNull);
-
-    await tester.tap(find.text('Start New Family'));
-    await tester.pumpAndSettle();
-
     expect(find.text('Daily Pace'), findsOneWidget);
     expect(find.text('Playable Days'), findsOneWidget);
     expect(find.text('Cozy Check-In'), findsOneWidget);
@@ -712,7 +722,7 @@ void main() {
 
       expect(find.text('Daily Pace'), findsOneWidget);
       expect(
-        find.text('~6 min/day · pause or speed up anytime'),
+        find.text('~6 min/day at 1× · pause or speed up anytime'),
         findsOneWidget,
       );
       expect(

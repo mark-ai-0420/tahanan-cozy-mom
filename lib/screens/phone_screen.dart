@@ -27,10 +27,12 @@ class PhoneScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.audio,
+    this.isDocked = false,
   });
 
   final GameController controller;
   final CozyAudioService? audio;
+  final bool isDocked;
 
   @override
   State<PhoneScreen> createState() => _PhoneScreenState();
@@ -44,6 +46,8 @@ class _PhoneScreenState extends State<PhoneScreen>
   int _selectedDateDayOffset = 0;
   int _cutsceneLineIndex = 0;
   DateCutsceneScript? _lastSeenCutscene;
+  bool _markReadScheduled = false;
+  int _shutterFlashSeq = 0;
 
   late final AnimationController _ringPulseController;
 
@@ -52,27 +56,67 @@ class _PhoneScreenState extends State<PhoneScreen>
     super.initState();
     _ringPulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 900),
+      duration: const Duration(milliseconds: 1150),
     );
+    _lastSeenCutscene = widget.controller.activeDateCutscene;
+    widget.controller.addListener(_onControllerChanged);
     _syncRingAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant PhoneScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _lastSeenCutscene = widget.controller.activeDateCutscene;
+      _syncRingAnimation();
+      _maybeScheduleMarkMessagesRead();
+    }
+  }
+
+  void _onControllerChanged() {
+    final cutscene = widget.controller.activeDateCutscene;
+    if (cutscene != _lastSeenCutscene) {
+      _lastSeenCutscene = cutscene;
+      _cutsceneLineIndex = 0;
+    }
+    _syncRingAnimation();
+    _maybeScheduleMarkMessagesRead();
   }
 
   void _syncRingAnimation() {
     final shouldPulse = widget.controller.hasIncomingCall && _selectedTab == 0;
     if (shouldPulse) {
       if (!_ringPulseController.isAnimating) {
-        _ringPulseController.repeat(reverse: true);
+        _ringPulseController.repeat();
       }
-    } else {
-      if (_ringPulseController.isAnimating) {
-        _ringPulseController.stop();
-        _ringPulseController.value = 0;
-      }
+    } else if (_ringPulseController.isAnimating) {
+      _ringPulseController.stop();
+      _ringPulseController.value = 0;
     }
+  }
+
+  void _maybeScheduleMarkMessagesRead() {
+    if (_selectedTab != 1 ||
+        widget.controller.unreadMessagesCount <= 0 ||
+        _markReadScheduled) {
+      return;
+    }
+    _markReadScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _markReadScheduled = false;
+      if (mounted &&
+          _selectedTab == 1 &&
+          widget.controller.unreadMessagesCount > 0) {
+        widget.controller.markMessagesRead();
+      }
+    });
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _ringPulseController.dispose();
     super.dispose();
   }
@@ -83,11 +127,7 @@ class _PhoneScreenState extends State<PhoneScreen>
       _selectedTab = index;
     });
     _syncRingAnimation();
-    if (index == 1 && widget.controller.unreadMessagesCount > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.controller.markMessagesRead();
-      });
-    }
+    _maybeScheduleMarkMessagesRead();
   }
 
   void _handleAnswerIncoming(int optionIndex) {
@@ -127,14 +167,192 @@ class _PhoneScreenState extends State<PhoneScreen>
     }
   }
 
-  void _handleCelebrateDate(PlannedDate date) {
-    final memory = widget.controller.celebratePlannedDate(date.id);
+  void _handleCelebrateDate(PlannedDate date, {required bool allowEarly}) {
+    final memory = widget.controller.celebratePlannedDate(
+      date.id,
+      allowEarly: allowEarly,
+    );
     if (memory != null) {
       widget.audio?.playLevelUp();
       setState(() {
         _cutsceneLineIndex = 0;
       });
     }
+  }
+
+  void _handleSaveCutsceneToAlbum() {
+    widget.audio?.playSuccess();
+    setState(() {
+      _shutterFlashSeq++;
+      _selectedTab = 3;
+    });
+    widget.controller.clearDateCutscene();
+    _syncRingAnimation();
+  }
+
+  Future<void> _showPolaroidLightbox(FamilyMemory mem, int index) async {
+    widget.audio?.playTap();
+    final frameTint = switch (mem.category) {
+      'anniversary' => CozyPalette.blush.withValues(alpha: 0.52),
+      'date' => CozyPalette.warmAmber.withValues(alpha: 0.34),
+      'milestone' => CozyPalette.sageLight,
+      _ => CozyPalette.peach.withValues(alpha: 0.4),
+    };
+    final categoryLabel = switch (mem.category) {
+      'anniversary' => 'Anniversary',
+      'date' => 'Date Night',
+      'milestone' => 'Milestone',
+      _ => 'Family Memory',
+    };
+    final startTilt = (index.isEven ? -0.05 : 0.05);
+
+    await showDialog<void>(
+      context: context,
+      barrierColor: CozyPalette.cocoaInk.withValues(alpha: 0.55),
+      builder: (ctx) {
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 340),
+              curve: Curves.easeOutBack,
+              builder: (context, t, child) {
+                return Transform.translate(
+                  offset: Offset(0, (1.0 - t) * 20),
+                  child: Transform.rotate(
+                    angle: startTilt * (1.0 - t),
+                    child: Transform.scale(
+                      scale: 0.88 + 0.12 * t,
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: CozyPalette.softBorder, width: 1.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: CozyPalette.cocoaInk.withValues(alpha: 0.28),
+                        blurRadius: 24,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          height: 170,
+                          decoration: BoxDecoration(
+                            color: frameTint,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Stack(
+                            children: [
+                              Center(
+                                child: Text(
+                                  mem.emoji,
+                                  style: const TextStyle(fontSize: 72),
+                                ),
+                              ),
+                              Positioned(
+                                left: 10,
+                                top: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    categoryLabel,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: CozyPalette.terracotta,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                right: 10,
+                                bottom: 10,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.9),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    'Day ${mem.day}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: CozyPalette.cocoaInk,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          mem.title,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: CozyPalette.cocoaInk,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          mem.caption,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: CozyPalette.cocoaInk.withValues(alpha: 0.82),
+                            height: 1.4,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            widget.audio?.playTap();
+                            Navigator.of(ctx).pop();
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                          label: const Text('Close Polaroid'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildDragHandle() {
@@ -160,26 +378,6 @@ class _PhoneScreenState extends State<PhoneScreen>
       listenable: widget.controller,
       builder: (context, _) {
         final cutscene = widget.controller.activeDateCutscene;
-        if (cutscene != _lastSeenCutscene) {
-          _lastSeenCutscene = cutscene;
-          _cutsceneLineIndex = 0;
-        }
-        if (widget.controller.hasIncomingCall && _selectedTab == 0) {
-          if (!_ringPulseController.isAnimating) {
-            _ringPulseController.repeat(reverse: true);
-          }
-        } else if (_ringPulseController.isAnimating) {
-          _ringPulseController.stop();
-          _ringPulseController.value = 0;
-        }
-
-        if (_selectedTab == 1 && widget.controller.unreadMessagesCount > 0) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _selectedTab == 1) {
-              widget.controller.markMessagesRead();
-            }
-          });
-        }
 
         return Scaffold(
           backgroundColor: CozyPalette.cream,
@@ -187,10 +385,10 @@ class _PhoneScreenState extends State<PhoneScreen>
             builder: (context, constraints) {
               final isCompact = constraints.maxHeight < 620;
               return SafeArea(
-                top: !isCompact,
+                top: !isCompact && !widget.isDocked,
                 child: Column(
                   children: [
-                    if (isCompact) _buildDragHandle(),
+                    if (isCompact && !widget.isDocked) _buildDragHandle(),
                     Expanded(
                       child: Center(
                         child: ConstrainedBox(
@@ -228,22 +426,45 @@ class _PhoneScreenState extends State<PhoneScreen>
                                             isCompact: isCompact,
                                           ),
                                           Expanded(
-                                            child: IndexedStack(
-                                              index: _selectedTab,
-                                              children: [
-                                                _buildCallsTab(
-                                                  isCompact: isCompact,
+                                            child: AnimatedSwitcher(
+                                              duration: const Duration(
+                                                  milliseconds: 170),
+                                              switchInCurve: Curves.easeOutCubic,
+                                              switchOutCurve: Curves.easeInCubic,
+                                              transitionBuilder:
+                                                  (child, animation) {
+                                                final slide = Tween<Offset>(
+                                                  begin:
+                                                      const Offset(0.03, 0.0),
+                                                  end: Offset.zero,
+                                                ).animate(animation);
+                                                return FadeTransition(
+                                                  opacity: animation,
+                                                  child: SlideTransition(
+                                                    position: slide,
+                                                    child: child,
+                                                  ),
+                                                );
+                                              },
+                                              child: KeyedSubtree(
+                                                key: ValueKey(
+                                                  'phone_tab_$_selectedTab',
                                                 ),
-                                                _buildMessagesTab(
-                                                  isCompact: isCompact,
-                                                ),
-                                                _buildDatesTab(
-                                                  isCompact: isCompact,
-                                                ),
-                                                _buildAlbumTab(
-                                                  isCompact: isCompact,
-                                                ),
-                                              ],
+                                                child: switch (_selectedTab) {
+                                                  0 => _buildCallsTab(
+                                                      isCompact: isCompact,
+                                                    ),
+                                                  1 => _buildMessagesTab(
+                                                      isCompact: isCompact,
+                                                    ),
+                                                  2 => _buildDatesTab(
+                                                      isCompact: isCompact,
+                                                    ),
+                                                  _ => _buildAlbumTab(
+                                                      isCompact: isCompact,
+                                                    ),
+                                                },
+                                              ),
                                             ),
                                           ),
                                           _buildBottomNav(isCompact: isCompact),
@@ -251,9 +472,44 @@ class _PhoneScreenState extends State<PhoneScreen>
                                       ),
                                       if (cutscene != null)
                                         Positioned.fill(
-                                          child: _buildCutsceneOverlay(
-                                            cutscene,
+                                          child: _DateCutsceneOverlay(
+                                            script: cutscene,
+                                            lineIndex: _cutsceneLineIndex,
                                             isCompact: isCompact,
+                                            onNextLine: () {
+                                              widget.audio?.playTap();
+                                              setState(
+                                                () => _cutsceneLineIndex++,
+                                              );
+                                            },
+                                            onSaveToAlbum:
+                                                _handleSaveCutsceneToAlbum,
+                                          ),
+                                        ),
+                                      if (_shutterFlashSeq > 0)
+                                        Positioned.fill(
+                                          child: IgnorePointer(
+                                            child: TweenAnimationBuilder<double>(
+                                              key: ValueKey(
+                                                'shutter_$_shutterFlashSeq',
+                                              ),
+                                              tween: Tween<double>(
+                                                begin: 0.92,
+                                                end: 0.0,
+                                              ),
+                                              duration: const Duration(
+                                                  milliseconds: 360),
+                                              curve: Curves.easeOutQuad,
+                                              builder: (context, alpha, _) {
+                                                if (alpha <= 0.01) {
+                                                  return const SizedBox.shrink();
+                                                }
+                                                return ColoredBox(
+                                                  color: Colors.white
+                                                      .withValues(alpha: alpha),
+                                                );
+                                              },
+                                            ),
                                           ),
                                         ),
                                     ],
@@ -278,8 +534,8 @@ class _PhoneScreenState extends State<PhoneScreen>
   Widget _buildStatusBar(BuildContext context, {bool isCompact = false}) {
     return Container(
       padding: isCompact
-          ? const EdgeInsets.fromLTRB(14, 4, 6, 4)
-          : const EdgeInsets.fromLTRB(14, 8, 6, 8),
+          ? EdgeInsets.fromLTRB(14, 3, widget.isDocked ? 14 : 4, 3)
+          : EdgeInsets.fromLTRB(14, 6, widget.isDocked ? 14 : 4, 6),
       decoration: BoxDecoration(
         color: CozyPalette.peach.withValues(alpha: 0.36),
         border: const Border(
@@ -311,18 +567,20 @@ class _PhoneScreenState extends State<PhoneScreen>
           const SizedBox(width: 4),
           const Icon(Icons.battery_full_rounded,
               size: 15, color: CozyPalette.cocoaInk),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            tooltip: 'Close Phone',
-            onPressed: () {
-              widget.audio?.playTap();
-              Navigator.of(context).maybePop();
-            },
-            icon: const Icon(Icons.close_rounded, size: 19),
-            color: CozyPalette.cocoaInk,
-          ),
+          if (!widget.isDocked) ...[
+            const SizedBox(width: 2),
+            IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              tooltip: 'Close Phone',
+              onPressed: () {
+                widget.audio?.playTap();
+                Navigator.of(context).maybePop();
+              },
+              icon: const Icon(Icons.close_rounded, size: 21),
+              color: CozyPalette.cocoaInk,
+            ),
+          ],
         ],
       ),
     );
@@ -336,6 +594,20 @@ class _PhoneScreenState extends State<PhoneScreen>
     final state = widget.controller.state;
     final phone = state.phone;
     final incoming = phone.activeIncomingCall;
+    final isAfterFivePm = state.minuteOfDay >= 1020;
+    final missing = widget.controller.missingIngredientsForPinnedRecipes;
+
+    final sortedGroceries = List<GroceryItem>.from(GroceryCatalog.all)
+      ..sort((a, b) {
+        final aMissing = (missing[a.id] ?? 0) > 0;
+        final bMissing = (missing[b.id] ?? 0) > 0;
+        if (aMissing != bMissing) return aMissing ? -1 : 1;
+        return 0;
+      });
+    final selectedGroceryId =
+        sortedGroceries.any((g) => g.id == _selectedGroceryItemId)
+            ? _selectedGroceryItemId
+            : sortedGroceries.first.id;
 
     return ListView(
       padding: EdgeInsets.all(isCompact ? 10 : 12),
@@ -419,14 +691,25 @@ class _PhoneScreenState extends State<PhoneScreen>
                       size: 16, color: CozyPalette.terracotta),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: LinearProgressIndicator(
-                        value: (phone.loveScore / 100.0).clamp(0.0, 1.0),
-                        minHeight: 9,
-                        backgroundColor: Colors.white.withValues(alpha: 0.7),
-                        color: CozyPalette.terracotta,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(
+                        begin: 0.0,
+                        end: (phone.loveScore / 100.0).clamp(0.0, 1.0),
                       ),
+                      duration: const Duration(milliseconds: 420),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, value, _) {
+                        return ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: LinearProgressIndicator(
+                            value: value.clamp(0.0, 1.0),
+                            minHeight: 9,
+                            backgroundColor:
+                                Colors.white.withValues(alpha: 0.7),
+                            color: CozyPalette.terracotta,
+                          ),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -451,7 +734,7 @@ class _PhoneScreenState extends State<PhoneScreen>
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    '🛍️ Bringing at 5:00 PM: ${phone.pendingHusbandDelivery.entries.map((e) => '${e.value}× ${GroceryCatalog.byId(e.key)?.name ?? e.key}').join(', ')}',
+                    '${isAfterFivePm ? "🛍️ For Tomorrow's 5:00 PM" : '🛍️ Bringing at 5:00 PM'}: ${phone.pendingHusbandDelivery.entries.map((e) => '${e.value}× ${GroceryCatalog.byId(e.key)?.name ?? e.key}').join(', ')}',
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -464,117 +747,139 @@ class _PhoneScreenState extends State<PhoneScreen>
           ),
         ),
         const SizedBox(height: 12),
-        // Incoming Call Card
+        // Incoming Call Card with radial ripple ring
         if (incoming != null) ...[
-          AnimatedBuilder(
-            animation: _ringPulseController,
-            builder: (context, child) {
-              final scale = 1.0 + _ringPulseController.value * 0.018;
-              return Transform.scale(scale: scale, child: child);
-            },
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: CozyPalette.warmAmber.withValues(alpha: 0.25),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: CozyPalette.terracotta,
-                  width: 2,
-                ),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: CozyPalette.warmAmber.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: CozyPalette.terracotta,
+                width: 2,
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.ring_volume_rounded,
-                        color: CozyPalette.terracotta,
-                        size: 22,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Incoming Call • ${incoming.callerName}',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13.5,
-                                color: CozyPalette.cocoaInk,
-                              ),
-                            ),
-                            Text(
-                              incoming.title,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: CozyPalette.terracotta,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: 'Dismiss Call',
-                        onPressed: () {
-                          widget.audio?.playTap();
-                          widget.controller.dismissIncomingCall();
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: AnimatedBuilder(
+                        animation: _ringPulseController,
+                        builder: (context, child) {
+                          final t1 = _ringPulseController.value;
+                          final t2 = (_ringPulseController.value + 0.5) % 1.0;
+                          return Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              _rippleRing(t1),
+                              _rippleRing(t2),
+                              child!,
+                            ],
+                          );
                         },
-                        icon: const Icon(Icons.call_end_rounded,
-                            color: CozyPalette.errorSoft),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: CozyPalette.cardSurface,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      '"${incoming.greeting}"',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontStyle: FontStyle.italic,
-                        color: CozyPalette.cocoaInk,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  for (var i = 0; i < incoming.options.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 7),
-                      child: ElevatedButton(
-                        onPressed: () => _handleAnswerIncoming(i),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: i == 0
-                              ? CozyPalette.terracotta
-                              : CozyPalette.sage,
-                          foregroundColor:
-                              i == 0 ? Colors.white : CozyPalette.cocoaInk,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: const BoxDecoration(
+                            color: CozyPalette.terracotta,
+                            shape: BoxShape.circle,
                           ),
-                          textStyle: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800,
+                          child: const Icon(
+                            Icons.ring_volume_rounded,
+                            color: Colors.white,
+                            size: 17,
                           ),
                         ),
-                        child: Text(
-                          incoming.options[i].label,
-                          textAlign: TextAlign.center,
-                        ),
                       ),
                     ),
-                ],
-              ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Incoming Call • ${incoming.callerName}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                          ),
+                          Text(
+                            incoming.title,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: CozyPalette.terracotta,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 40, minHeight: 40),
+                      tooltip: 'Dismiss Call',
+                      onPressed: () {
+                        widget.audio?.playTap();
+                        widget.controller.dismissIncomingCall();
+                      },
+                      icon: const Icon(Icons.call_end_rounded,
+                          color: CozyPalette.errorSoft),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: CozyPalette.cardSurface,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    '"${incoming.greeting}"',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontStyle: FontStyle.italic,
+                      color: CozyPalette.cocoaInk,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (var i = 0; i < incoming.options.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: ElevatedButton(
+                      onPressed: () => _handleAnswerIncoming(i),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: i == 0
+                            ? CozyPalette.terracotta
+                            : CozyPalette.sage,
+                        foregroundColor:
+                            i == 0 ? Colors.white : CozyPalette.cocoaInk,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      child: Text(
+                        incoming.options[i].label,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -607,106 +912,273 @@ class _PhoneScreenState extends State<PhoneScreen>
           const SizedBox(height: 12),
         ],
         // Outgoing Call Husband quick-dial cards
-        Text(
-          'Call ${phone.husbandName}',
-          style: const TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 14,
-            color: CozyPalette.cocoaInk,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Call ${phone.husbandName}',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                  color: CozyPalette.cocoaInk,
+                ),
+              ),
+            ),
+            if (!phone.husbandAtWork)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: CozyPalette.mint.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: CozyPalette.sage.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: const Text(
+                  'At home now',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: CozyPalette.cocoaInk,
+                  ),
+                ),
+              ),
+          ],
         ),
+        if (!phone.husbandAtWork)
+          Padding(
+            padding: const EdgeInsets.only(top: 3, bottom: 2),
+            child: Text(
+              'He’s home with you — quick dials still leave sweet messages!',
+              style: TextStyle(
+                fontSize: 11,
+                color: CozyPalette.cocoaInk.withValues(alpha: 0.68),
+              ),
+            ),
+          ),
         const SizedBox(height: 8),
         ...DialogueCatalog.outgoingHusbandActions.map((action) {
+          final remainingPabili = widget.controller.remainingPabiliToday;
+          final canBudget = widget.controller.canRequestBudgetToday;
+          final remainingMissYou =
+              (PhoneState.maxMissYouPerDay - phone.missYouCountToday)
+                  .clamp(0, PhoneState.maxMissYouPerDay);
+
+          final (limitLabel, isCapped) = switch (action.actionType) {
+            'request_budget' => (
+                canBudget ? '1/1 today' : '0/1 today',
+                !canBudget,
+              ),
+            'ask_grocery' => (
+                '$remainingPabili/${PhoneState.maxPabiliPerDay} left',
+                remainingPabili <= 0,
+              ),
+            'miss_you' => (
+                '$remainingMissYou/${PhoneState.maxMissYouPerDay} left',
+                !widget.controller.canMissYouToday,
+              ),
+            _ => ('Anytime', false),
+          };
+
+          final effectiveSubtitle = (action.schedulesGrocery && isAfterFivePm)
+              ? "For Tomorrow's 5:00 PM delivery"
+              : action.subtitle;
+
+          final shouldSoften = isCapped || (!phone.husbandAtWork && !action.schedulesGrocery);
+
           return Padding(
             padding: const EdgeInsets.only(bottom: 9),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: CozyPalette.cardSurface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: CozyPalette.softBorder),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Text(action.emoji, style: const TextStyle(fontSize: 22)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              action.label,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13,
-                                color: CozyPalette.cocoaInk,
+            child: Opacity(
+              opacity: isCapped ? 0.68 : (shouldSoften ? 0.92 : 1.0),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isCapped
+                      ? CozyPalette.cream
+                      : CozyPalette.cardSurface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: isCapped
+                        ? CozyPalette.softBorder.withValues(alpha: 0.7)
+                        : CozyPalette.softBorder,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Text(action.emoji, style: const TextStyle(fontSize: 22)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    action.label,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13,
+                                      color: CozyPalette.cocoaInk,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isCapped
+                                          ? CozyPalette.softBorder
+                                              .withValues(alpha: 0.55)
+                                          : (action.actionType == 'check_in'
+                                              ? CozyPalette.mint
+                                                  .withValues(alpha: 0.6)
+                                              : CozyPalette.peach
+                                                  .withValues(alpha: 0.42)),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      limitLabel,
+                                      style: TextStyle(
+                                        fontSize: 9.8,
+                                        fontWeight: FontWeight.w800,
+                                        color: isCapped
+                                            ? CozyPalette.cocoaInk
+                                                .withValues(alpha: 0.62)
+                                            : CozyPalette.cocoaInk,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            Text(
-                              action.subtitle,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color:
-                                    CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                              const SizedBox(height: 2),
+                              Text(
+                                isCapped
+                                    ? 'Daily limit reached — resets tomorrow morning'
+                                    : effectiveSubtitle,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.72),
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      ElevatedButton(
-                        onPressed: () => _handleOutgoingCall(action),
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(0, 36),
-                          padding: const EdgeInsets.symmetric(horizontal: 13),
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
+                            ],
                           ),
                         ),
-                        child: const Text('Call'),
+                        const SizedBox(width: 6),
+                        ElevatedButton(
+                          onPressed: isCapped
+                              ? null
+                              : () => _handleOutgoingCall(action),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(58, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 13),
+                            textStyle: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          child: const Text('Call'),
+                        ),
+                      ],
+                    ),
+                    if (action.schedulesGrocery) ...[
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedGroceryId,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: isAfterFivePm
+                              ? "For Tomorrow's 5:00 PM"
+                              : 'Pick grocery item for 5:00 PM',
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                        ),
+                        items: sortedGroceries.map((g) {
+                          final needQty = missing[g.id] ?? 0;
+                          return DropdownMenuItem(
+                            value: g.id,
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${g.emoji} ${g.name}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                if (needQty > 0) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: CozyPalette.terracotta
+                                          .withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: CozyPalette.terracotta
+                                            .withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'Need $needQty',
+                                      style: const TextStyle(
+                                        fontSize: 9.8,
+                                        fontWeight: FontWeight.w800,
+                                        color: CozyPalette.terracotta,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: isCapped
+                            ? null
+                            : (val) {
+                                if (val != null) {
+                                  setState(() => _selectedGroceryItemId = val);
+                                }
+                              },
                       ),
                     ],
-                  ),
-                  if (action.schedulesGrocery) ...[
-                    const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
-                      initialValue: _selectedGroceryItemId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Pick grocery item for 5:00 PM',
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      ),
-                      items: GroceryCatalog.all
-                          .map(
-                            (g) => DropdownMenuItem(
-                              value: g.id,
-                              child: Text(
-                                '${g.emoji} ${g.name}',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12.5),
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() => _selectedGroceryItemId = val);
-                        }
-                      },
-                    ),
                   ],
-                ],
+                ),
               ),
             ),
           );
         }),
       ],
+    );
+  }
+
+  Widget _rippleRing(double progress) {
+    final size = 28.0 + progress * 18.0;
+    final alpha = (1.0 - progress).clamp(0.0, 1.0) * 0.55;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: CozyPalette.terracotta.withValues(alpha: alpha),
+          width: 2.0,
+        ),
+      ),
     );
   }
 
@@ -939,6 +1411,8 @@ class _PhoneScreenState extends State<PhoneScreen>
           ),
           const SizedBox(height: 6),
           ...phone.plannedDates.map((d) {
+            final isFutureDate = state.day < d.scheduledDay;
+            final isExactDay = state.day == d.scheduledDay;
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Container(
@@ -951,7 +1425,9 @@ class _PhoneScreenState extends State<PhoneScreen>
                   border: Border.all(
                     color: d.isCelebrated
                         ? CozyPalette.sage
-                        : CozyPalette.terracotta.withValues(alpha: 0.55),
+                        : (isExactDay
+                            ? CozyPalette.sage
+                            : CozyPalette.terracotta.withValues(alpha: 0.55)),
                   ),
                 ),
                 child: Row(
@@ -971,32 +1447,78 @@ class _PhoneScreenState extends State<PhoneScreen>
                               color: CozyPalette.cocoaInk,
                             ),
                           ),
-                          Text(
-                            d.isCelebrated
-                                ? 'Memory saved in Album 📸'
-                                : 'Scheduled Day ${d.scheduledDay}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color:
-                                  CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                          const SizedBox(height: 2),
+                          if (d.isCelebrated)
+                            Text(
+                              'Memory saved in Album 📸',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color:
+                                    CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                              ),
+                            )
+                          else if (isExactDay)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: CozyPalette.mint.withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                'Ready Today! (+5 Love)',
+                                style: TextStyle(
+                                  fontSize: 10.2,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF3E6440),
+                                ),
+                              ),
+                            )
+                          else if (!isFutureDate)
+                            const Text(
+                              'Ready Today!',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF4F7A52),
+                              ),
+                            )
+                          else
+                            Text(
+                              'Scheduled Day ${d.scheduledDay} (+5 Love on time)',
+                              style: TextStyle(
+                                fontSize: 10.8,
+                                color:
+                                    CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
                     if (!d.isCelebrated)
                       ElevatedButton(
-                        onPressed: () => _handleCelebrateDate(d),
+                        onPressed: () => _handleCelebrateDate(
+                          d,
+                          allowEarly: isFutureDate,
+                        ),
                         style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(0, 34),
+                          backgroundColor: isFutureDate
+                              ? CozyPalette.peach
+                              : CozyPalette.terracotta,
+                          foregroundColor: isFutureDate
+                              ? CozyPalette.cocoaInk
+                              : Colors.white,
+                          minimumSize: const Size(0, 36),
                           padding: const EdgeInsets.symmetric(horizontal: 11),
                           textStyle: const TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 11.2,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        child: const Text('Celebrate'),
+                        child: Text(isFutureDate ? 'Celebrate Early' : 'Celebrate'),
                       )
                     else
                       const Icon(
@@ -1025,77 +1547,102 @@ class _PhoneScreenState extends State<PhoneScreen>
           children: [
             _dayOffsetChip(0, 'Today (D${state.day})'),
             _dayOffsetChip(1, 'Tomorrow (D${state.day + 1})'),
-            _dayOffsetChip(2, 'Day ${state.day + 2}'),
+            _dayOffsetChip(2, 'In 2d (D${state.day + 2})'),
           ],
         ),
         const SizedBox(height: 10),
         ...DateTheme.values.map((theme) {
+          final targetDay = theme == DateTheme.anniversaryStaycation
+              ? phone.nextAnniversaryDay
+              : state.day + _selectedDateDayOffset;
+          final alreadyPlanned = phone.plannedDates.any(
+            (d) =>
+                !d.isCelebrated &&
+                d.theme == theme &&
+                d.scheduledDay == targetDay,
+          );
           final canAfford = finance.cash >= theme.cost;
+          final canPlan = canAfford && !alreadyPlanned;
+
           return Padding(
             padding: const EdgeInsets.only(bottom: 9),
-            child: Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: CozyPalette.cardSurface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: CozyPalette.softBorder),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(theme.emoji, style: const TextStyle(fontSize: 22)),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              theme.label,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13.5,
-                                color: CozyPalette.cocoaInk,
+            child: Opacity(
+              opacity: alreadyPlanned ? 0.72 : 1.0,
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: CozyPalette.cardSurface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: alreadyPlanned
+                        ? CozyPalette.sage.withValues(alpha: 0.65)
+                        : CozyPalette.softBorder,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(theme.emoji, style: const TextStyle(fontSize: 22)),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                theme.label,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13.5,
+                                  color: CozyPalette.cocoaInk,
+                                ),
                               ),
-                            ),
-                            Text(
-                              '+${theme.loveGain.round()} Love • ${_formatPesoPhone(theme.cost)}',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: CozyPalette.terracotta,
+                              Text(
+                                '+${theme.loveGain.round()} Love • ${_formatPesoPhone(theme.cost)}',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: CozyPalette.terracotta,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      theme.description,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: CozyPalette.cocoaInk.withValues(alpha: 0.78),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: canPlan ? () => _handlePlanDate(theme) : null,
+                        icon: Icon(
+                          alreadyPlanned
+                              ? Icons.event_available_rounded
+                              : Icons.favorite_border_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          alreadyPlanned
+                              ? 'Already Planned (D$targetDay)'
+                              : (theme == DateTheme.anniversaryStaycation
+                                  ? 'Plan Anniversary (D${phone.nextAnniversaryDay})'
+                                  : 'Plan ${theme.label}'),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    theme.description,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: CozyPalette.cocoaInk.withValues(alpha: 0.78),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: canAfford ? () => _handlePlanDate(theme) : null,
-                      icon: const Icon(Icons.favorite_border_rounded, size: 16),
-                      label: Text(
-                        theme == DateTheme.anniversaryStaycation
-                            ? 'Plan Anniversary (D${phone.nextAnniversaryDay})'
-                            : 'Plan ${theme.label}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -1173,17 +1720,15 @@ class _PhoneScreenState extends State<PhoneScreen>
 
   Widget _buildAlbumTab({bool isCompact = false}) {
     final memories = widget.controller.state.phone.memories;
-    if (memories.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Celebrate dates and milestones to fill your cozy Polaroid album!',
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
+    final placeholderSpecs = const <(String, String, IconData)>[
+      ('Upcoming Milestone', 'Celebrate toddler firsts', Icons.auto_awesome_rounded),
+      ('Next Date Night', 'Plan a cozy date', Icons.favorite_outline_rounded),
+      ('Family Snapshot', 'More memories ahead', Icons.photo_camera_outlined),
+    ];
+    final placeholderCount = memories.length >= 4
+        ? 0
+        : (4 - memories.length).clamp(2, 3);
+    final totalItems = memories.length + placeholderCount;
 
     return GridView.builder(
       padding: EdgeInsets.all(isCompact ? 10 : 12),
@@ -1193,8 +1738,14 @@ class _PhoneScreenState extends State<PhoneScreen>
         mainAxisSpacing: 12,
         childAspectRatio: 0.74,
       ),
-      itemCount: memories.length,
+      itemCount: totalItems,
       itemBuilder: (context, index) {
+        if (index >= memories.length) {
+          final specIdx = (index - memories.length) % placeholderSpecs.length;
+          final (title, hint, icon) = placeholderSpecs[specIdx];
+          return _buildPlaceholderPolaroid(title: title, hint: hint, icon: icon);
+        }
+
         final mem = memories[index];
         final tilt = (index.isEven ? -1.0 : 1.0) * 0.025;
         final frameTint = switch (mem.category) {
@@ -1206,88 +1757,95 @@ class _PhoneScreenState extends State<PhoneScreen>
 
         return Transform.rotate(
           angle: tilt * math.pi * 0.5,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(7, 7, 7, 9),
-            decoration: BoxDecoration(
-              color: Colors.white,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => _showPolaroidLightbox(mem, index),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: CozyPalette.softBorder),
-              boxShadow: [
-                BoxShadow(
-                  color: CozyPalette.honeyWood.withValues(alpha: 0.16),
-                  blurRadius: 8,
-                  offset: const Offset(0, 4),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(7, 7, 7, 9),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: CozyPalette.softBorder),
+                  boxShadow: [
+                    BoxShadow(
+                      color: CozyPalette.honeyWood.withValues(alpha: 0.16),
+                      blurRadius: 8,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color: frameTint,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Stack(
-                    children: [
-                      Center(
-                        child: Text(
-                          mem.emoji,
-                          style: const TextStyle(fontSize: 32),
-                        ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      height: 70,
+                      decoration: BoxDecoration(
+                        color: frameTint,
+                        borderRadius: BorderRadius.circular(6),
                       ),
-                      Positioned(
-                        right: 5,
-                        bottom: 4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            'D${mem.day}',
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: CozyPalette.cocoaInk,
+                      child: Stack(
+                        children: [
+                          Center(
+                            child: Text(
+                              mem.emoji,
+                              style: const TextStyle(fontSize: 32),
                             ),
                           ),
+                          Positioned(
+                            right: 5,
+                            bottom: 4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.8),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'D${mem.day}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: CozyPalette.cocoaInk,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      mem.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: CozyPalette.cocoaInk,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Expanded(
+                      child: Text(
+                        mem.caption,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                          height: 1.25,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  mem.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    color: CozyPalette.cocoaInk,
-                    height: 1.2,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Expanded(
-                  child: Text(
-                    mem.caption,
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: CozyPalette.cocoaInk.withValues(alpha: 0.72),
-                      height: 1.25,
                     ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         );
@@ -1295,133 +1853,63 @@ class _PhoneScreenState extends State<PhoneScreen>
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // DATE CUTSCENE OVERLAY
-  // ---------------------------------------------------------------------------
-
-  Widget _buildCutsceneOverlay(
-    DateCutsceneScript script, {
-    bool isCompact = false,
+  Widget _buildPlaceholderPolaroid({
+    required String title,
+    required String hint,
+    required IconData icon,
   }) {
-    final isLastLine = _cutsceneLineIndex >= script.lines.length - 1;
-    final line = script.lines[_cutsceneLineIndex.clamp(0, script.lines.length - 1)];
-
-    return Container(
-      color: CozyPalette.lavenderNight.withValues(alpha: 0.82),
-      padding: isCompact
-          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
-          : const EdgeInsets.all(18),
-      child: Center(
-        child: SingleChildScrollView(
-          child: Container(
-            padding: isCompact
-                ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
-                : const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: CozyPalette.cream,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: CozyPalette.warmAmber,
-                width: 2,
+    return CustomPaint(
+      painter: _DashedRoundedBorderPainter(
+        color: CozyPalette.honeyWood.withValues(alpha: 0.42),
+        radius: 10,
+      ),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(9, 10, 9, 10),
+        decoration: BoxDecoration(
+          color: CozyPalette.cardSurface.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: CozyPalette.peach.withValues(alpha: 0.22),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                icon,
+                size: 22,
+                color: CozyPalette.cocoaInk.withValues(alpha: 0.42),
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  script.theme.emoji,
-                  style: TextStyle(fontSize: isCompact ? 28 : 42),
-                ),
-                SizedBox(height: isCompact ? 3 : 6),
-                Text(
-                  script.title,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: isCompact ? 15.5 : 17,
-                    color: CozyPalette.cocoaInk,
-                  ),
-                ),
-                SizedBox(height: isCompact ? 8 : 12),
-                Container(
-                  width: double.infinity,
-                  padding: EdgeInsets.all(isCompact ? 10 : 14),
-                  decoration: BoxDecoration(
-                    color: CozyPalette.cardSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: CozyPalette.softBorder),
-                  ),
-                  child: Text(
-                    line,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: isCompact ? 12.5 : 13.5,
-                      color: CozyPalette.cocoaInk,
-                      height: isCompact ? 1.3 : 1.4,
-                    ),
-                  ),
-                ),
-                if (isLastLine) ...[
-                  SizedBox(height: isCompact ? 8 : 12),
-                  Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: isCompact ? 7 : 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: CozyPalette.sageLight.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          '📸 ${script.memoryTitle}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12.5,
-                            color: CozyPalette.cocoaInk,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          script.memoryCaption,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: CozyPalette.cocoaInk.withValues(alpha: 0.8),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                SizedBox(height: isCompact ? 10 : 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      if (!isLastLine) {
-                        widget.audio?.playTap();
-                        setState(() => _cutsceneLineIndex++);
-                      } else {
-                        widget.audio?.playSuccess();
-                        widget.controller.clearDateCutscene();
-                        _selectTab(3);
-                      }
-                    },
-                    icon: Icon(
-                      isLastLine
-                          ? Icons.photo_album_rounded
-                          : Icons.arrow_forward_rounded,
-                    ),
-                    label: Text(isLastLine ? 'Save to Album' : 'Next'),
-                  ),
-                ),
-              ],
+            const SizedBox(height: 8),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: CozyPalette.cocoaInk.withValues(alpha: 0.56),
+                height: 1.2,
+              ),
             ),
-          ),
+            const SizedBox(height: 3),
+            Text(
+              hint,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 9.8,
+                color: CozyPalette.cocoaInk.withValues(alpha: 0.45),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1556,4 +2044,294 @@ class _PhoneScreenState extends State<PhoneScreen>
       ),
     );
   }
+}
+
+/// Date cutscene overlay with gentle candlelight bokeh and typewriter fade-in.
+class _DateCutsceneOverlay extends StatefulWidget {
+  const _DateCutsceneOverlay({
+    required this.script,
+    required this.lineIndex,
+    required this.isCompact,
+    required this.onNextLine,
+    required this.onSaveToAlbum,
+  });
+
+  final DateCutsceneScript script;
+  final int lineIndex;
+  final bool isCompact;
+  final VoidCallback onNextLine;
+  final VoidCallback onSaveToAlbum;
+
+  @override
+  State<_DateCutsceneOverlay> createState() => _DateCutsceneOverlayState();
+}
+
+class _DateCutsceneOverlayState extends State<_DateCutsceneOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _bokehController;
+
+  @override
+  void initState() {
+    super.initState();
+    _bokehController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 5400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _bokehController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final script = widget.script;
+    final clampedIndex = widget.lineIndex.clamp(0, script.lines.length - 1);
+    final isLastLine = clampedIndex >= script.lines.length - 1;
+    final line = script.lines[clampedIndex];
+
+    return Container(
+      color: CozyPalette.lavenderNight.withValues(alpha: 0.85),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _bokehController,
+                builder: (context, _) {
+                  return CustomPaint(
+                    painter: _CandlelightBokehPainter(
+                      phase: _bokehController.value * 2 * math.pi,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          Padding(
+            padding: widget.isCompact
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                : const EdgeInsets.all(18),
+            child: Center(
+              child: SingleChildScrollView(
+                child: Container(
+                  padding: widget.isCompact
+                      ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
+                      : const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: CozyPalette.cream,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: CozyPalette.warmAmber,
+                      width: 2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: CozyPalette.warmAmber.withValues(alpha: 0.25),
+                        blurRadius: 20,
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        script.theme.emoji,
+                        style: TextStyle(fontSize: widget.isCompact ? 28 : 42),
+                      ),
+                      SizedBox(height: widget.isCompact ? 3 : 6),
+                      Text(
+                        script.title,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: widget.isCompact ? 15.5 : 17,
+                          color: CozyPalette.cocoaInk,
+                        ),
+                      ),
+                      SizedBox(height: widget.isCompact ? 8 : 12),
+                      Container(
+                        width: double.infinity,
+                        padding: EdgeInsets.all(widget.isCompact ? 10 : 14),
+                        decoration: BoxDecoration(
+                          color: CozyPalette.cardSurface,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: CozyPalette.softBorder),
+                        ),
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey('cut_${script.title}_$clampedIndex'),
+                          tween: Tween<double>(begin: 0.0, end: 1.0),
+                          duration: Duration(
+                            milliseconds:
+                                (line.length * 16).clamp(320, 760),
+                          ),
+                          curve: Curves.easeOut,
+                          builder: (context, t, _) {
+                            final visibleCount =
+                                (line.length * t).round().clamp(0, line.length);
+                            return Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: line.substring(0, visibleCount),
+                                    style: TextStyle(
+                                      fontSize: widget.isCompact ? 12.5 : 13.5,
+                                      color: CozyPalette.cocoaInk.withValues(
+                                        alpha: (0.45 + 0.55 * t).clamp(0.0, 1.0),
+                                      ),
+                                      height: widget.isCompact ? 1.3 : 1.4,
+                                    ),
+                                  ),
+                                  if (visibleCount < line.length)
+                                    TextSpan(
+                                      text: line.substring(visibleCount),
+                                      style: TextStyle(
+                                        fontSize: widget.isCompact ? 12.5 : 13.5,
+                                        color: Colors.transparent,
+                                        height: widget.isCompact ? 1.3 : 1.4,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              textAlign: TextAlign.center,
+                            );
+                          },
+                        ),
+                      ),
+                      if (isLastLine) ...[
+                        SizedBox(height: widget.isCompact ? 8 : 12),
+                        Container(
+                          width: double.infinity,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: widget.isCompact ? 7 : 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: CozyPalette.sageLight.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            children: [
+                              Text(
+                                '📸 ${script.memoryTitle}',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                  color: CozyPalette.cocoaInk,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                script.memoryCaption,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.8),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      SizedBox(height: widget.isCompact ? 10 : 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed:
+                              isLastLine ? widget.onSaveToAlbum : widget.onNextLine,
+                          icon: Icon(
+                            isLastLine
+                                ? Icons.photo_album_rounded
+                                : Icons.arrow_forward_rounded,
+                          ),
+                          label: Text(isLastLine ? 'Save to Album' : 'Next'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CandlelightBokehPainter extends CustomPainter {
+  const _CandlelightBokehPainter({required this.phase});
+
+  final double phase;
+
+  static const _orbs = <(double x, double y, double r, double speed, Color c)>[
+    (0.18, 0.22, 34, 1.0, Color(0xFFFFD89B)),
+    (0.82, 0.18, 28, -0.8, Color(0xFFF6C2A8)),
+    (0.12, 0.74, 42, 0.6, Color(0xFFFFC978)),
+    (0.86, 0.78, 36, -1.1, Color(0xFFFFE5B8)),
+    (0.52, 0.12, 24, 1.3, Color(0xFFFFDDA0)),
+    (0.46, 0.88, 30, -0.7, Color(0xFFF2B6B6)),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (var i = 0; i < _orbs.length; i++) {
+      final (nx, ny, radius, speed, color) = _orbs[i];
+      final dx = math.sin(phase * speed + i) * 10.0;
+      final dy = math.cos(phase * speed + i * 1.4) * 12.0;
+      final pulse = 0.16 + 0.1 * (0.5 + 0.5 * math.sin(phase * 1.5 + i));
+      final paint = Paint()
+        ..color = color.withValues(alpha: pulse)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14);
+      canvas.drawCircle(
+        Offset(nx * size.width + dx, ny * size.height + dy),
+        radius,
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CandlelightBokehPainter oldDelegate) =>
+      oldDelegate.phase != phase;
+}
+
+class _DashedRoundedBorderPainter extends CustomPainter {
+  const _DashedRoundedBorderPainter({
+    required this.color,
+    this.radius = 10,
+  });
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect.deflate(1), Radius.circular(radius));
+    final path = Path()..addRRect(rrect);
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+
+    const dashWidth = 6.0;
+    const dashGap = 4.5;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final next = (distance + dashWidth).clamp(0.0, metric.length);
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance = next + dashGap;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRoundedBorderPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }

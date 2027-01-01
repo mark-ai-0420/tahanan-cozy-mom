@@ -7,13 +7,15 @@ import 'package:tahanan_cozy_mom/state/game_controller.dart';
 import 'package:tahanan_cozy_mom/widgets/cozy_widgets.dart';
 import 'package:tahanan_cozy_mom/widgets/item_artwork.dart';
 
-enum _GroceryFilter { all, deals, produce, protein, pantry, household }
+enum _GroceryFilter { all, onList, deals, produce, protein, pantry, household }
 
 extension on _GroceryFilter {
   String get label {
     switch (this) {
       case _GroceryFilter.all:
         return 'All';
+      case _GroceryFilter.onList:
+        return 'On List';
       case _GroceryFilter.deals:
         return 'Deals';
       case _GroceryFilter.produce:
@@ -35,11 +37,15 @@ class GroceryScreen extends StatefulWidget {
     required this.controller,
     required this.audio,
     this.onOpenFridgeRestock,
+    this.initialCart,
+    this.onCartChanged,
   });
 
   final GameController controller;
   final CozyAudioService audio;
   final VoidCallback? onOpenFridgeRestock;
+  final Map<String, int>? initialCart;
+  final ValueChanged<Map<String, int>>? onCartChanged;
 
   @override
   State<GroceryScreen> createState() => _GroceryScreenState();
@@ -47,7 +53,37 @@ class GroceryScreen extends StatefulWidget {
 
 class _GroceryScreenState extends State<GroceryScreen> {
   _GroceryFilter _filter = _GroceryFilter.all;
-  final Map<String, int> _cart = {};
+  late final Map<String, int> _cart;
+  final ScrollController _chipScroll = ScrollController();
+  bool _showChipRightFade = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cart = Map<String, int>.from(widget.initialCart ?? const {});
+    _chipScroll.addListener(_updateChipFade);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateChipFade());
+  }
+
+  @override
+  void dispose() {
+    _chipScroll.removeListener(_updateChipFade);
+    _chipScroll.dispose();
+    super.dispose();
+  }
+
+  void _updateChipFade() {
+    if (!mounted || !_chipScroll.hasClients) return;
+    final pos = _chipScroll.position;
+    final hasMore = pos.maxScrollExtent > 4 && pos.pixels < pos.maxScrollExtent - 4;
+    if (hasMore != _showChipRightFade) {
+      setState(() => _showChipRightFade = hasMore);
+    }
+  }
+
+  void _notifyCart() {
+    widget.onCartChanged?.call(Map<String, int>.from(_cart));
+  }
 
   int get _cartItemCount =>
       _cart.values.fold(0, (sum, qty) => sum + (qty > 0 ? qty : 0));
@@ -63,7 +99,8 @@ class _GroceryScreenState extends State<GroceryScreen> {
   }
 
   Map<String, int> _neededFromList() {
-    final needed = Map<String, int>.from(widget.controller.state.finance.groceryList);
+    final needed =
+        Map<String, int>.from(widget.controller.state.finance.groceryList);
     widget.controller.missingIngredientsForPinnedRecipes.forEach((id, qty) {
       final current = needed[id] ?? 0;
       if (qty > current) {
@@ -73,11 +110,16 @@ class _GroceryScreenState extends State<GroceryScreen> {
     return needed;
   }
 
-  List<GroceryItem> _filteredItems(List<String> deals) {
+  List<GroceryItem> _filteredItems(
+    List<String> deals,
+    Map<String, int> needed,
+  ) {
     return GroceryCatalog.all.where((item) {
       switch (_filter) {
         case _GroceryFilter.all:
           return true;
+        case _GroceryFilter.onList:
+          return (needed[item.id] ?? 0) > 0;
         case _GroceryFilter.deals:
           return deals.contains(item.id);
         case _GroceryFilter.produce:
@@ -102,6 +144,7 @@ class _GroceryScreenState extends State<GroceryScreen> {
         _cart[itemId] = next.clamp(0, 20);
       }
     });
+    _notifyCart();
   }
 
   void _addMissingFromList() {
@@ -116,16 +159,19 @@ class _GroceryScreenState extends State<GroceryScreen> {
         }
       });
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Added ${missing.length} list item${missing.length == 1 ? '' : 's'} to your basket!',
+    _notifyCart();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added ${missing.length} list item${missing.length == 1 ? '' : 's'} to your basket!',
+          ),
+          backgroundColor: CozyPalette.sage,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
         ),
-        backgroundColor: CozyPalette.sage,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
   }
 
   void _checkout() {
@@ -135,6 +181,7 @@ class _GroceryScreenState extends State<GroceryScreen> {
     if (ok) {
       widget.audio.playCoin();
       setState(_cart.clear);
+      _notifyCart();
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -166,11 +213,12 @@ class _GroceryScreenState extends State<GroceryScreen> {
         final state = widget.controller.state;
         final deals = state.dailyDealItemIds;
         final cash = state.finance.cash;
-        final groceryList = state.finance.groceryList;
-        final missingFromList = _neededFromList();
-        final items = _filteredItems(deals);
+        final neededFromList = _neededFromList();
+        final items = _filteredItems(deals, neededFromList);
         final total = _cartTotal(deals);
         final canAfford = total > 0 && cash >= total;
+
+        WidgetsBinding.instance.addPostFrameCallback((_) => _updateChipFade());
 
         return Scaffold(
           backgroundColor: CozyPalette.cream,
@@ -206,46 +254,84 @@ class _GroceryScreenState extends State<GroceryScreen> {
           ),
           body: Column(
             children: [
-              // Category filter chips
+              // Category filter chips including On List + right-edge fade
               SizedBox(
                 height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  itemCount: _GroceryFilter.values.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    final f = _GroceryFilter.values[index];
-                    final selected = _filter == f;
-                    return ChoiceChip(
-                      label: Text(
-                        f == _GroceryFilter.deals ? 'Deals (${deals.length})' : f.label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: selected
-                              ? CozyPalette.cardSurface
-                              : CozyPalette.cocoaInk,
+                child: Stack(
+                  children: [
+                    ListView.separated(
+                      controller: _chipScroll,
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 28, 4),
+                      itemCount: _GroceryFilter.values.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final f = _GroceryFilter.values[index];
+                        final selected = _filter == f;
+                        final chipText = f == _GroceryFilter.deals
+                            ? 'Deals (${deals.length})'
+                            : (f == _GroceryFilter.onList &&
+                                    neededFromList.isNotEmpty
+                                ? 'On List (${neededFromList.length})'
+                                : f.label);
+                        return ChoiceChip(
+                          label: Text(
+                            chipText,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: selected
+                                  ? CozyPalette.cardSurface
+                                  : CozyPalette.cocoaInk,
+                            ),
+                          ),
+                          selected: selected,
+                          selectedColor: f == _GroceryFilter.deals
+                              ? CozyPalette.terracotta
+                              : CozyPalette.sage,
+                          backgroundColor: CozyPalette.cardSurface,
+                          side: BorderSide(
+                            color: selected
+                                ? Colors.transparent
+                                : CozyPalette.softBorder,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          showCheckmark: false,
+                          onSelected: (_) {
+                            widget.audio.playTap();
+                            setState(() => _filter = f);
+                          },
+                        );
+                      },
+                    ),
+                    if (_showChipRightFade)
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 28,
+                        child: IgnorePointer(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  CozyPalette.cream.withValues(alpha: 0.0),
+                                  CozyPalette.cream,
+                                ],
+                              ),
+                            ),
+                            alignment: Alignment.centerRight,
+                            child: const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
+                              color: CozyPalette.cocoaInk,
+                            ),
+                          ),
                         ),
                       ),
-                      selected: selected,
-                      selectedColor: f == _GroceryFilter.deals
-                          ? CozyPalette.terracotta
-                          : CozyPalette.sage,
-                      backgroundColor: CozyPalette.cardSurface,
-                      side: BorderSide(
-                        color: selected
-                            ? Colors.transparent
-                            : CozyPalette.softBorder,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      showCheckmark: false,
-                      onSelected: (_) {
-                        widget.audio.playTap();
-                        setState(() => _filter = f);
-                      },
-                    );
-                  },
+                  ],
                 ),
               ),
 
@@ -253,7 +339,8 @@ class _GroceryScreenState extends State<GroceryScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
                 child: CozyCard(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   color: CozyPalette.peach.withValues(alpha: 0.30),
                   borderColor: CozyPalette.warmAmber.withValues(alpha: 0.45),
                   elevated: false,
@@ -282,7 +369,7 @@ class _GroceryScreenState extends State<GroceryScreen> {
                           ),
                         ],
                       ),
-                      if (missingFromList.isNotEmpty) ...[
+                      if (neededFromList.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -291,13 +378,14 @@ class _GroceryScreenState extends State<GroceryScreen> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
-                              '${missingFromList.length} item${missingFromList.length == 1 ? '' : 's'} on your recipe list',
+                              '${neededFromList.length} item${neededFromList.length == 1 ? '' : 's'} on your recipe list',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
-                                color: CozyPalette.cocoaInk.withValues(alpha: 0.78),
+                                color: CozyPalette.cocoaInk
+                                    .withValues(alpha: 0.78),
                               ),
                             ),
                             CozyPrimaryButton(
@@ -317,199 +405,220 @@ class _GroceryScreenState extends State<GroceryScreen> {
 
               // Grocery catalog list
               Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    final isDeal = deals.contains(item.id);
-                    final price = GroceryCatalog.effectivePrice(item.id, deals);
-                    final pantryQty = state.pantry[item.id] ?? 0;
-                    final listQty = groceryList[item.id] ?? 0;
-                    final cartQty = _cart[item.id] ?? 0;
-                    final tint = CozyPalette.colorFromHex(item.colorHex);
-
-                    return CozyCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 10,
-                      ),
-                      borderColor: cartQty > 0
-                          ? CozyPalette.terracotta.withValues(alpha: 0.65)
-                          : (isDeal
-                              ? CozyPalette.warmAmber.withValues(alpha: 0.65)
-                              : CozyPalette.softBorder),
-                      child: Row(
-                        children: [
-                          ItemArtwork(
-                            itemId: item.id,
-                            size: 42,
-                            fallbackEmoji: item.emoji,
-                            fallbackColor: tint,
-                            backgroundColor: tint.withValues(alpha: 0.28),
-                            borderRadius: 12,
-                            padding: 3,
+                child: items.isEmpty
+                    ? Center(
+                        child: Text(
+                          _filter == _GroceryFilter.onList
+                              ? 'Nothing missing on your recipe list right now!'
+                              : 'No items in this category.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: CozyPalette.cocoaInk.withValues(alpha: 0.65),
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final item = items[index];
+                          final isDeal = deals.contains(item.id);
+                          final price =
+                              GroceryCatalog.effectivePrice(item.id, deals);
+                          final pantryQty = state.pantry[item.id] ?? 0;
+                          final listQty = neededFromList[item.id] ?? 0;
+                          final cartQty = _cart[item.id] ?? 0;
+                          final tint = CozyPalette.colorFromHex(item.colorHex);
+
+                          return CozyCard(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            borderColor: cartQty > 0
+                                ? CozyPalette.terracotta.withValues(alpha: 0.65)
+                                : (isDeal
+                                    ? CozyPalette.warmAmber
+                                        .withValues(alpha: 0.65)
+                                    : CozyPalette.softBorder),
+                            child: Row(
                               children: [
-                                Wrap(
-                                  spacing: 5,
-                                  runSpacing: 3,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text(
-                                      item.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: CozyPalette.cocoaInk,
-                                      ),
-                                    ),
-                                    if (isDeal)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: CozyPalette.terracotta,
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                        ),
-                                        child: const Text(
-                                          '-25%',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w800,
-                                            color: CozyPalette.cardSurface,
-                                          ),
-                                        ),
-                                      ),
-                                    if (listQty > 0)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: CozyPalette.mint
-                                              .withValues(alpha: 0.55),
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                          border: Border.all(
-                                            color: CozyPalette.sage,
-                                            width: 0.9,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          'On List ($listQty)',
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w800,
-                                            color: CozyPalette.cocoaInk,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
+                                ItemArtwork(
+                                  itemId: item.id,
+                                  size: 42,
+                                  fallbackEmoji: item.emoji,
+                                  fallbackColor: tint,
+                                  backgroundColor: tint.withValues(alpha: 0.28),
+                                  borderRadius: 12,
+                                  padding: 3,
                                 ),
-                                const SizedBox(height: 3),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 2,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Wrap(
-                                      spacing: 4,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: [
-                                        Text(
-                                          formatPeso(price),
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w800,
-                                            color: isDeal
-                                                ? CozyPalette.terracotta
-                                                : CozyPalette.cocoaInk,
-                                          ),
-                                        ),
-                                        if (isDeal)
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Wrap(
+                                        spacing: 5,
+                                        runSpacing: 3,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
                                           Text(
-                                            formatPeso(item.basePrice),
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              decoration:
-                                                  TextDecoration.lineThrough,
-                                              color: CozyPalette.cocoaInk
-                                                  .withValues(alpha: 0.45),
+                                            item.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: CozyPalette.cocoaInk,
                                             ),
                                           ),
-                                        Text(
-                                          '/ ${item.unitLabel}',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: CozyPalette.cocoaInk
-                                                .withValues(alpha: 0.65),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    Text(
-                                      'Pantry: $pantryQty',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: CozyPalette.sage,
+                                          if (isDeal)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: CozyPalette.terracotta,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: const Text(
+                                                '-25%',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w800,
+                                                  color:
+                                                      CozyPalette.cardSurface,
+                                                ),
+                                              ),
+                                            ),
+                                          if (listQty > 0)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: CozyPalette.mint
+                                                    .withValues(alpha: 0.55),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                                border: Border.all(
+                                                  color: CozyPalette.sage,
+                                                  width: 0.9,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                'On List ($listQty)',
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: CozyPalette.cocoaInk,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
+                                      const SizedBox(height: 3),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 2,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Wrap(
+                                            spacing: 4,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                formatPeso(price),
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: isDeal
+                                                      ? CozyPalette.terracotta
+                                                      : CozyPalette.cocoaInk,
+                                                ),
+                                              ),
+                                              if (isDeal)
+                                                Text(
+                                                  formatPeso(item.basePrice),
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    decoration: TextDecoration
+                                                        .lineThrough,
+                                                    color: CozyPalette.cocoaInk
+                                                        .withValues(alpha: 0.45),
+                                                  ),
+                                                ),
+                                              Text(
+                                                '/ ${item.unitLabel}',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: CozyPalette.cocoaInk
+                                                      .withValues(alpha: 0.65),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          Text(
+                                            'Pantry: $pantryQty',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: CozyPalette.sage,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                // >= 40px touch-target -/+ stepper
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _QtyButton(
+                                      icon: Icons.remove_rounded,
+                                      tooltip: 'Remove ${item.name}',
+                                      enabled: cartQty > 0,
+                                      onTap: () => _updateQty(item.id, -1),
+                                    ),
+                                    SizedBox(
+                                      width: 20,
+                                      child: Text(
+                                        '$cartQty',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w800,
+                                          color: CozyPalette.cocoaInk,
+                                        ),
+                                      ),
+                                    ),
+                                    _QtyButton(
+                                      icon: Icons.add_rounded,
+                                      tooltip: 'Add ${item.name}',
+                                      enabled: true,
+                                      filled: true,
+                                      onTap: () => _updateQty(item.id, 1),
                                     ),
                                   ],
                                 ),
                               ],
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          // Compact -/+ stepper
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _QtyButton(
-                                icon: Icons.remove_rounded,
-                                tooltip: 'Remove ${item.name}',
-                                enabled: cartQty > 0,
-                                onTap: () => _updateQty(item.id, -1),
-                              ),
-                              SizedBox(
-                                width: 24,
-                                child: Text(
-                                  '$cartQty',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                    color: CozyPalette.cocoaInk,
-                                  ),
-                                ),
-                              ),
-                              _QtyButton(
-                                icon: Icons.add_rounded,
-                                tooltip: 'Add ${item.name}',
-                                enabled: true,
-                                filled: true,
-                                onTap: () => _updateQty(item.id, 1),
-                              ),
-                            ],
-                          ),
-                        ],
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
               ),
 
               // Sticky Checkout Bar
@@ -547,7 +656,8 @@ class _GroceryScreenState extends State<GroceryScreen> {
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
-                                  color: CozyPalette.cocoaInk.withValues(alpha: 0.72),
+                                  color: CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.72),
                                 ),
                               ),
                               const SizedBox(height: 1),
@@ -620,16 +730,22 @@ class _QtyButton extends StatelessWidget {
         button: true,
         enabled: enabled,
         label: tooltip,
-        child: Material(
-          color: bg,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: enabled ? onTap : null,
-            child: SizedBox(
-              width: 28,
-              height: 28,
-              child: Icon(icon, size: 16, color: fg),
+        child: InkResponse(
+          radius: 22,
+          onTap: enabled ? onTap : null,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Center(
+              child: Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: bg,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 17, color: fg),
+              ),
             ),
           ),
         ),

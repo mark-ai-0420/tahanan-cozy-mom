@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
@@ -6,6 +7,7 @@ import 'package:tahanan_cozy_mom/audio/cozy_audio_service.dart';
 import 'package:tahanan_cozy_mom/data/catalogs.dart';
 import 'package:tahanan_cozy_mom/models/models.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
+import 'package:tahanan_cozy_mom/rendering/item_sprite_registry.dart';
 import 'package:tahanan_cozy_mom/rendering/outing_world_painter.dart';
 import 'package:tahanan_cozy_mom/screens/grocery_screen.dart';
 import 'package:tahanan_cozy_mom/screens/travel_loading_screen.dart';
@@ -21,6 +23,7 @@ class OutingWorldScreen extends StatefulWidget {
     required this.controller,
     required this.audio,
     this.onPreviewFurniture,
+    this.onOpenFridgeRestock,
     this.enableTravelDelay = true,
   });
 
@@ -28,6 +31,7 @@ class OutingWorldScreen extends StatefulWidget {
   final GameController controller;
   final CozyAudioService audio;
   final ValueChanged<FurnitureCatalogItem>? onPreviewFurniture;
+  final VoidCallback? onOpenFridgeRestock;
   final bool enableTravelDelay;
 
   @override
@@ -48,29 +52,34 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
   double _momY = 5.4;
   double _targetX = 3.9;
   double _targetY = 5.4;
+  final List<(double, double)> _waypoints = [];
   bool _momFacingLeft = false;
   bool _momWalking = false;
   (double, double)? _targetTile;
 
   String? _activeStationId;
+  String? _arrivedStationId;
   bool _pendingExit = false;
   bool _leaving = false;
 
-  // Palengke basket state (persists while walking between stalls).
+  // Palengke basket state (persists while walking & syncs with GroceryScreen).
   final Map<String, int> _cart = {};
-  String? _panelToast;
+  String? _canvasToast;
+  bool _canvasToastSuccess = true;
+  Timer? _toastTimer;
 
   bool get _isPalengke =>
       widget.destination == OutingDestination.palengkeMarket;
 
-  /// Explicit category mapping ensuring all 24 GroceryCatalog items are reachable.
+  /// Explicit category mapping matching OutingWorldCatalog subtitles 1:1.
   static const Map<String, List<String>> _palengkeCategoryItems = {
     'fruit': ['mango', 'banana_saba', 'tomato', 'kalabasa'],
     'veggie': ['malunggay', 'sayote', 'kangkong', 'broccoli', 'spinach'],
     'fish': ['fish', 'salmon', 'shrimp', 'tuna'],
-    'meat': ['chicken', 'pork', 'beef', 'eggs'],
+    'meat': ['chicken', 'pork', 'beef'],
     'racks': [
       'rice',
+      'eggs',
       'oats',
       'cocoa',
       'pasta',
@@ -83,16 +92,20 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
   @override
   void initState() {
     super.initState();
+    ItemSpriteRegistry.instance.ensurePreloaded();
     _stations = OutingWorldCatalog.stationsFor(widget.destination);
     _shopStations = _stations.where((s) => s.categoryKey != 'exit').toList();
 
     if (_shopStations.isNotEmpty) {
       final first = _shopStations.first;
       _activeStationId = first.id;
-      _targetX = _standPointFor(first).$1;
-      _targetY = _standPointFor(first).$2;
+      _arrivedStationId = first.id;
+      final stand = _standPointFor(first);
+      _targetX = stand.$1;
+      _targetY = stand.$2;
       _momX = (_targetX + 0.3).clamp(0.8, 7.0);
-      _momY = (_targetY + 1.2).clamp(1.2, 7.2);
+      _momY = (_targetY + 0.9).clamp(1.2, 7.2);
+      _waypoints.add(stand);
     }
 
     _ticker = createTicker(_onTick)..start();
@@ -100,9 +113,22 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
     _ticker.dispose();
     _paintTick.dispose();
     super.dispose();
+  }
+
+  void _showCanvasToast(String msg, {bool success = true}) {
+    _toastTimer?.cancel();
+    setState(() {
+      _canvasToast = msg;
+      _canvasToastSuccess = success;
+    });
+    _toastTimer = Timer(const Duration(milliseconds: 2400), () {
+      if (!mounted) return;
+      setState(() => _canvasToast = null);
+    });
   }
 
   (double, double) _standPointFor(OutingStation station) {
@@ -111,32 +137,91 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
     return (sx, sy);
   }
 
+  /// Checks whether a straight segment crosses any stall counter footprint.
+  bool _segmentHitsAnyBooth(
+    (double, double) a,
+    (double, double) b,
+    String? ignoreStationId,
+  ) {
+    const steps = 8;
+    for (final st in _shopStations) {
+      if (st.id == ignoreStationId) continue;
+      final minX = st.gridX - 0.56;
+      final maxX = st.gridX + 0.56;
+      final minY = st.gridY - 0.42;
+      final maxY = st.gridY + 0.42;
+      for (var i = 1; i < steps; i++) {
+        final t = i / steps;
+        final px = a.$1 + (b.$1 - a.$1) * t;
+        final py = a.$2 + (b.$2 - a.$2) * t;
+        if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Routes around booths along the central aisle corridor (x ≈ 3.65).
+  List<(double, double)> _buildAislePath(
+    (double, double) start,
+    (double, double) end,
+    String? targetStationId,
+  ) {
+    if (!_segmentHitsAnyBooth(start, end, targetStationId)) {
+      return [end];
+    }
+    const aisleX = 3.65;
+    final p1 = (aisleX, start.$2.clamp(1.6, 6.9));
+    final p2 = (aisleX, end.$2.clamp(1.6, 6.9));
+    return [
+      if ((p1.$1 - start.$1).abs() > 0.25 || (p1.$2 - start.$2).abs() > 0.25)
+        p1,
+      if ((p2.$2 - p1.$2).abs() > 0.25) p2,
+      end,
+    ];
+  }
+
   void _onTick(Duration elapsed) {
     final dt = ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.0, 0.05);
     _lastElapsed = elapsed;
     _timeSeconds += dt;
 
-    final dx = _targetX - _momX;
-    final dy = _targetY - _momY;
-    final dist = math.sqrt(dx * dx + dy * dy);
-
-    if (dist > 0.05) {
-      const speed = 3.2; // tiles per second
-      final step = math.min(dist, speed * dt);
-      _momX += (dx / dist) * step;
-      _momY += (dy / dist) * step;
-      if (dx.abs() > 0.02) {
-        _momFacingLeft = dx < 0;
+    if (_waypoints.isNotEmpty) {
+      final wp = _waypoints.first;
+      final dx = wp.$1 - _momX;
+      final dy = wp.$2 - _momY;
+      final dist = math.sqrt(dx * dx + dy * dy);
+      if (dist > 0.06) {
+        const speed = 3.2;
+        final step = math.min(dist, speed * dt);
+        _momX += (dx / dist) * step;
+        _momY += (dy / dist) * step;
+        if (dx.abs() > 0.02) {
+          _momFacingLeft = dx < 0;
+        }
+        _momWalking = true;
+      } else {
+        _momX = wp.$1;
+        _momY = wp.$2;
+        _waypoints.removeAt(0);
       }
-      _momWalking = true;
     } else {
-      _momX = _targetX;
-      _momY = _targetY;
       _momWalking = false;
       _targetTile = null;
       if (_pendingExit && !_leaving) {
         _pendingExit = false;
-        _goHome();
+        _confirmAndGoHome();
+      }
+    }
+
+    // Switch bottom greeting only on near-arrival to the active station!
+    if (_activeStationId != null && _arrivedStationId != _activeStationId) {
+      final distToGoal = math.sqrt(
+        math.pow(_targetX - _momX, 2) + math.pow(_targetY - _momY, 2),
+      );
+      if (distToGoal < 0.72) {
+        setState(() => _arrivedStationId = _activeStationId);
       }
     }
 
@@ -146,13 +231,22 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
   void _walkToStation(OutingStation station) {
     widget.audio.playTap();
     final stand = _standPointFor(station);
+    final path = _buildAislePath((_momX, _momY), stand, station.id);
     setState(() {
       _activeStationId = station.id;
       _targetX = stand.$1;
       _targetY = stand.$2;
       _targetTile = stand;
+      _waypoints
+        ..clear()
+        ..addAll(path);
       _pendingExit = station.categoryKey == 'exit';
-      _panelToast = null;
+      final distNow = math.sqrt(
+        math.pow(stand.$1 - _momX, 2) + math.pow(stand.$2 - _momY, 2),
+      );
+      if (distNow < 0.72) {
+        _arrivedStationId = station.id;
+      }
     });
   }
 
@@ -166,18 +260,64 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
     final grid = OutingWorldPainter.screenToGrid(localPos, size);
     if (grid != null) {
       widget.audio.playTap();
-      final gx = grid.$1.clamp(0.6, 7.2);
-      final gy = grid.$2.clamp(0.8, 7.2);
+      final goal = (grid.$1.clamp(0.6, 7.2), grid.$2.clamp(0.8, 7.2));
+      final path = _buildAislePath((_momX, _momY), goal, null);
       setState(() {
-        _targetX = gx;
-        _targetY = gy;
-        _targetTile = (gx, gy);
+        _targetX = goal.$1;
+        _targetY = goal.$2;
+        _targetTile = goal;
+        _waypoints
+          ..clear()
+          ..addAll(path);
         _pendingExit = false;
       });
     }
   }
 
-  void _goHome() {
+  Future<void> _confirmAndGoHome() async {
+    if (_leaving || !mounted) return;
+    if (_isPalengke && _cartCount > 0) {
+      final shouldLeave = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: CozyPalette.cream,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: const Text(
+            'Leave with items in basket?',
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: CozyPalette.cocoaInk,
+            ),
+          ),
+          content: Text(
+            'You have $_cartCount item${_cartCount == 1 ? '' : 's'} in your basket. Leaving now will discard them.',
+            style: const TextStyle(color: CozyPalette.cocoaInk),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Keep Shopping'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CozyPalette.terracotta,
+                foregroundColor: CozyPalette.cream,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Leave & Discard'),
+            ),
+          ],
+        ),
+      );
+      if (shouldLeave != true || !mounted) return;
+      setState(_cart.clear);
+    }
+    _goHomeNow();
+  }
+
+  void _goHomeNow() {
     if (_leaving || !mounted) return;
     _leaving = true;
     widget.audio.playTap();
@@ -192,6 +332,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
         builder: (_) => TravelLoadingScreen(
           destination: widget.destination,
           momOutfitColorHex: widget.controller.state.momStats.outfitColorHex,
+          toddlerName: widget.controller.state.toddler.name,
           returningHome: true,
           enableAutoTimer: true,
         ),
@@ -206,6 +347,15 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
       if (found != null && found.categoryKey != 'exit') return found;
     }
     return _shopStations.firstOrNull;
+  }
+
+  OutingStation? get _arrivedStation {
+    final id = _arrivedStationId;
+    if (id != null) {
+      final found = _stations.where((s) => s.id == id).firstOrNull;
+      if (found != null && found.categoryKey != 'exit') return found;
+    }
+    return _activeStation;
   }
 
   String _chipLabelFor(OutingStation station) {
@@ -320,7 +470,6 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
       } else {
         _cart[itemId] = next.clamp(0, 20);
       }
-      _panelToast = null;
     });
   }
 
@@ -330,16 +479,17 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
     final total = _cartTotal(deals);
     if (widget.controller.state.finance.cash < total) {
       widget.audio.playTap();
-      setState(() {
-        _panelToast = 'Need more ₱ — trim a few items from your basket!';
-      });
+      _showCanvasToast(
+        'Need ${formatPeso(total - widget.controller.state.finance.cash)} more!',
+        success: false,
+      );
       return;
     }
     final ok = widget.controller.buyGroceryCart(Map<String, int>.from(_cart));
     if (ok) {
       widget.audio.playCoin();
       setState(_cart.clear);
-      _goHome();
+      _goHomeNow();
     } else {
       widget.audio.playTap();
     }
@@ -352,6 +502,21 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
         builder: (_) => GroceryScreen(
           controller: widget.controller,
           audio: widget.audio,
+          initialCart: Map<String, int>.from(_cart),
+          onCartChanged: (updated) {
+            if (!mounted) return;
+            setState(() {
+              _cart
+                ..clear()
+                ..addAll(updated);
+            });
+          },
+          onOpenFridgeRestock: widget.onOpenFridgeRestock == null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  widget.onOpenFridgeRestock?.call();
+                },
         ),
       ),
     );
@@ -371,10 +536,14 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
       c.setActiveRoom(item.room);
     }
     c.setPreviewFurniture(item);
-    _goHome();
+    _goHomeNow();
   }
 
-  Widget _buildWorldCanvasStack(GameState state, OutingStation? station) {
+  Widget _buildWorldCanvasStack(GameState state, OutingStation? active) {
+    final arrived = _arrivedStation;
+    final inTransit = _momWalking && _activeStationId != _arrivedStationId;
+    final unpackedCount = state.storage.unpackedCount;
+
     return Stack(
       children: [
         Positioned.fill(
@@ -412,7 +581,97 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
             },
           ),
         ),
-        if (station != null)
+
+        // Scoped toast/unpack banner inside the left world canvas pane — NEVER overlaps right-pane Buy buttons!
+        if (_canvasToast != null || (unpackedCount > 0 && _isPalengke))
+          Positioned(
+            left: 10,
+            top: 8,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 290),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                child: _canvasToast != null
+                    ? Container(
+                        key: ValueKey('ct_$_canvasToast'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _canvasToastSuccess
+                              ? const Color(0xFF2F7D57)
+                              : CozyPalette.terracotta,
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: CozyPalette.cocoaInk.withValues(alpha: 0.16),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          _canvasToast!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: CozyPalette.cream,
+                          ),
+                        ),
+                      )
+                    : Material(
+                        key: const ValueKey('unpack_ref_pill'),
+                        color: CozyPalette.butterYellow.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(999),
+                        elevation: 2,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: widget.onOpenFridgeRestock == null
+                              ? null
+                              : () {
+                                  widget.audio.playTap();
+                                  widget.onOpenFridgeRestock?.call();
+                                },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.kitchen_rounded,
+                                  size: 14,
+                                  color: CozyPalette.cocoaInk,
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    'Unpack groceries in Ref ($unpackedCount)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: CozyPalette.cocoaInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+
+        // Bottom single vendor greeting pill (waits for near-arrival, zero duplicate!)
+        if (arrived != null)
           Positioned(
             left: 10,
             right: 10,
@@ -425,14 +684,18 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: CozyPalette.cardSurface.withValues(alpha: 0.92),
+                    color: CozyPalette.cardSurface.withValues(alpha: 0.93),
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
-                      color: station.accentColor.withValues(alpha: 0.7),
+                      color: (inTransit ? active?.accentColor : arrived.accentColor)
+                              ?.withValues(alpha: 0.7) ??
+                          CozyPalette.softBorder,
                     ),
                   ),
                   child: Text(
-                    '${station.vendorName}: "${station.greeting}"',
+                    inTransit && active != null
+                        ? 'Walking to ${active.title}...'
+                        : '${arrived.vendorName}: "${arrived.greeting}"',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -460,50 +723,105 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
         final cartCount = _cartCount;
         final cartTotal = _cartTotal(deals);
 
-        return Scaffold(
-          backgroundColor: _isPalengke
-              ? const Color(0xFFFFF2DE)
-              : const Color(0xFFF6EFE6),
-          body: SafeArea(
-            bottom: false,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                if (constraints.maxWidth >= 840) {
-                  return Row(
-                    children: [
-                      Expanded(
-                        flex: 58,
-                        child: Column(
-                          children: [
-                            _buildTopBar(state, cartCount),
-                            _buildStationChips(),
-                            Expanded(
-                              child: _buildWorldCanvasStack(state, station),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(
-                        width: 400,
-                        child: Container(
-                          margin: const EdgeInsets.fromLTRB(0, 12, 12, 12),
-                          decoration: BoxDecoration(
-                            color: CozyPalette.cream,
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(
-                              color: CozyPalette.softBorder,
-                              width: 1.4,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color:
-                                    CozyPalette.cocoaInk.withValues(alpha: 0.10),
-                                blurRadius: 18,
-                                offset: const Offset(0, 6),
+        return PopScope(
+          canPop: !_isPalengke || cartCount == 0 || _leaving,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) {
+              _confirmAndGoHome();
+            }
+          },
+          child: Scaffold(
+            backgroundColor: _isPalengke
+                ? const Color(0xFFFFF2DE)
+                : const Color(0xFFF6EFE6),
+            body: SafeArea(
+              bottom: false,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 840) {
+                    return Row(
+                      children: [
+                        Expanded(
+                          flex: 58,
+                          child: Column(
+                            children: [
+                              _buildTopBar(state, cartCount),
+                              _buildStationChips(),
+                              Expanded(
+                                child: _buildWorldCanvasStack(state, station),
                               ),
                             ],
                           ),
-                          clipBehavior: Clip.antiAlias,
+                        ),
+                        SizedBox(
+                          width: 400,
+                          child: Container(
+                            margin: const EdgeInsets.fromLTRB(0, 12, 12, 12),
+                            decoration: BoxDecoration(
+                              color: CozyPalette.cream,
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(
+                                color: CozyPalette.softBorder,
+                                width: 1.4,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: CozyPalette.cocoaInk
+                                      .withValues(alpha: 0.10),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: SafeArea(
+                              top: false,
+                              child: _isPalengke
+                                  ? _buildPalengkePanel(
+                                      state,
+                                      station,
+                                      deals,
+                                      cartTotal,
+                                    )
+                                  : _buildAppliancePanel(state, station),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+
+                  return Column(
+                    children: [
+                      _buildTopBar(state, cartCount),
+                      _buildStationChips(),
+                      Expanded(
+                        flex: 50,
+                        child: _buildWorldCanvasStack(state, station),
+                      ),
+                      Expanded(
+                        flex: 50,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: CozyPalette.cream,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(24),
+                            ),
+                            border: const Border(
+                              top: BorderSide(
+                                color: CozyPalette.softBorder,
+                                width: 1.4,
+                              ),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: CozyPalette.cocoaInk
+                                    .withValues(alpha: 0.08),
+                                blurRadius: 14,
+                                offset: const Offset(0, -4),
+                              ),
+                            ],
+                          ),
                           child: SafeArea(
                             top: false,
                             child: _isPalengke
@@ -519,58 +837,8 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                       ),
                     ],
                   );
-                }
-
-                return Column(
-                  children: [
-                    _buildTopBar(state, cartCount),
-                    _buildStationChips(),
-                    // Top ~50%: interactive walkable isometric world
-                    Expanded(
-                      flex: 50,
-                      child: _buildWorldCanvasStack(state, station),
-                    ),
-
-                    // Bottom ~50%: compact Stall Picker Panel
-                    Expanded(
-                      flex: 50,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: CozyPalette.cream,
-                          borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(24),
-                          ),
-                          border: const Border(
-                            top: BorderSide(
-                              color: CozyPalette.softBorder,
-                              width: 1.4,
-                            ),
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color:
-                                  CozyPalette.cocoaInk.withValues(alpha: 0.08),
-                              blurRadius: 14,
-                              offset: const Offset(0, -4),
-                            ),
-                          ],
-                        ),
-                        child: SafeArea(
-                          top: false,
-                          child: _isPalengke
-                              ? _buildPalengkePanel(
-                                  state,
-                                  station,
-                                  deals,
-                                  cartTotal,
-                                )
-                              : _buildAppliancePanel(state, station),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
+                },
+              ),
             ),
           ),
         );
@@ -640,7 +908,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
             icon: Icons.home_rounded,
             compact: true,
             backgroundColor: CozyPalette.terracotta,
-            onPressed: _goHome,
+            onPressed: _confirmAndGoHome,
           ),
         ],
       ),
@@ -715,6 +983,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
     final items = _groceriesForStation(station);
     final needed = _neededFromList();
     final canAfford = cartTotal > 0 && state.finance.cash >= cartTotal;
+    final shortfall = cartTotal - state.finance.cash;
 
     return Column(
       children: [
@@ -759,8 +1028,8 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                   foregroundColor: CozyPalette.cocoaInk,
                   side: const BorderSide(color: CozyPalette.softBorder),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                  minimumSize: const Size(0, 32),
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                  minimumSize: const Size(0, 36),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -770,18 +1039,6 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
             ],
           ),
         ),
-        if (_panelToast != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-            child: Text(
-              _panelToast!,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: CozyPalette.terracotta,
-              ),
-            ),
-          ),
         Expanded(
           child: ListView.separated(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -797,7 +1054,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
               final tint = CozyPalette.colorFromHex(item.colorHex);
 
               return CozyCard(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 borderRadius: 14,
                 elevated: false,
                 borderColor: qty > 0
@@ -812,14 +1069,14 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                   children: [
                     ItemArtwork(
                       itemId: item.id,
-                      size: 42,
+                      size: 40,
                       fallbackEmoji: item.emoji,
                       fallbackColor: tint,
                       backgroundColor: tint.withValues(alpha: 0.30),
                       borderRadius: 12,
                       padding: 3,
                     ),
-                    const SizedBox(width: 9),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -897,7 +1154,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 2),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -909,7 +1166,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                               : null,
                         ),
                         SizedBox(
-                          width: 22,
+                          width: 18,
                           child: Text(
                             '$qty',
                             textAlign: TextAlign.center,
@@ -934,7 +1191,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
             },
           ),
         ),
-        // Sticky buy basket bar
+        // Sticky buy basket bar (disabled when cash < cartTotal!)
         Container(
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
           decoration: const BoxDecoration(
@@ -946,12 +1203,14 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
           child: CozyPrimaryButton(
             label: _cartCount == 0
                 ? 'Basket empty — pick items above'
-                : 'Buy Basket (${formatPeso(cartTotal)}) & Go Home',
+                : (canAfford
+                    ? 'Buy Basket (${formatPeso(cartTotal)}) & Go Home'
+                    : 'Need ${formatPeso(shortfall)} more (${formatPeso(cartTotal)})'),
             icon: Icons.shopping_bag_rounded,
             expanded: true,
             backgroundColor:
                 canAfford ? CozyPalette.sage : CozyPalette.terracotta,
-            onPressed: _cartCount > 0 ? _buyBasketAndGoHome : null,
+            onPressed: canAfford ? _buyBasketAndGoHome : null,
           ),
         ),
       ],
@@ -1025,7 +1284,9 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
 
   Widget _buildApplianceCard(GameState state, ApplianceItem app) {
     final owned = state.ownedApplianceIds.contains(app.id);
-    final canAfford = state.finance.cash >= app.price;
+    final effectivePrice =
+        AppliancesCatalog.effectivePrice(app.id, state.ownedApplianceIds);
+    final canAfford = state.finance.cash >= effectivePrice;
     final primary = CozyPalette.colorFromHex(app.primaryColorHex);
     final accent = CozyPalette.colorFromHex(app.accentColorHex);
 
@@ -1119,12 +1380,25 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
             )
           else
             CozyPrimaryButton(
-              label: 'Buy ${formatPeso(app.price)}',
+              label: 'Buy ${formatPeso(effectivePrice)}',
               compact: true,
               onPressed: canAfford
                   ? () {
                       final ok = widget.controller.buyAppliance(app.id);
-                      if (ok) widget.audio.playSuccess();
+                      if (ok) {
+                        widget.audio.playSuccess();
+                        _showCanvasToast(
+                          widget.controller.lastFeedbackMessage ??
+                              'Bought ${app.name}! ✨',
+                        );
+                      } else {
+                        widget.audio.playTap();
+                        _showCanvasToast(
+                          widget.controller.lastFeedbackMessage ??
+                              'Could not buy ${app.name}.',
+                          success: false,
+                        );
+                      }
                     }
                   : null,
             ),
@@ -1134,7 +1408,13 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
   }
 
   Widget _buildFurnitureCard(GameState state, FurnitureCatalogItem item) {
-    final owned = state.ownedFurnitureIds.contains(item.id);
+    final ownedListCount =
+        state.ownedFurnitureIds.where((id) => id == item.id).length;
+    final placedCount = state.placedFurniture
+        .where((p) => !p.isAppliance && p.itemId == item.id)
+        .length;
+    final ownedQty = math.max(ownedListCount, placedCount);
+    final owned = ownedQty > 0;
     final canAfford = state.finance.cash >= item.price;
     final primary = CozyPalette.colorFromHex(item.primaryColorHex);
     final accent = CozyPalette.colorFromHex(item.accentColorHex);
@@ -1184,7 +1464,7 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                         ),
                         if (owned)
                           CozyPillBadge(
-                            label: 'Owned',
+                            label: 'Owned ×$ownedQty',
                             backgroundColor:
                                 CozyPalette.mint.withValues(alpha: 0.5),
                             borderColor: CozyPalette.sage,
@@ -1227,8 +1507,8 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                   foregroundColor: CozyPalette.cocoaInk,
                   side: const BorderSide(color: CozyPalette.softBorder),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                  minimumSize: const Size(0, 32),
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 36),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(11),
@@ -1236,12 +1516,27 @@ class _OutingWorldScreenState extends State<OutingWorldScreen>
                 ),
               ),
               CozyPrimaryButton(
-                label: 'Buy ${formatPeso(item.price)}',
+                label: owned
+                    ? 'Buy Extra (×$ownedQty)'
+                    : 'Buy ${formatPeso(item.price)}',
                 compact: true,
                 onPressed: canAfford
                     ? () {
                         final ok = widget.controller.buyFurniture(item.id);
-                        if (ok) widget.audio.playCoin();
+                        if (ok) {
+                          widget.audio.playCoin();
+                          _showCanvasToast(
+                            widget.controller.lastFeedbackMessage ??
+                                'Bought ${item.name}! Sent to Tahanan ✨',
+                          );
+                        } else {
+                          widget.audio.playTap();
+                          _showCanvasToast(
+                            widget.controller.lastFeedbackMessage ??
+                                'Could not buy ${item.name}.',
+                            success: false,
+                          );
+                        }
                       }
                     : null,
               ),
@@ -1295,32 +1590,37 @@ class _MiniQtyButton extends StatelessWidget {
       label: semanticLabel,
       child: Tooltip(
         message: semanticLabel,
-        child: Material(
-          color: filled
-              ? (enabled ? CozyPalette.terracotta : CozyPalette.softBorder)
-              : CozyPalette.cream,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap,
-            child: Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: filled && enabled
-                      ? CozyPalette.terracotta
-                      : CozyPalette.softBorder,
+        child: InkResponse(
+          radius: 22,
+          onTap: onTap,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Center(
+              child: Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: filled
+                      ? (enabled
+                          ? CozyPalette.terracotta
+                          : CozyPalette.softBorder)
+                      : CozyPalette.cream,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: filled && enabled
+                        ? CozyPalette.terracotta
+                        : CozyPalette.softBorder,
+                  ),
                 ),
-              ),
-              child: Icon(
-                icon,
-                size: 16,
-                color: filled && enabled
-                    ? CozyPalette.cardSurface
-                    : CozyPalette.cocoaInk
-                        .withValues(alpha: enabled ? 0.9 : 0.35),
+                child: Icon(
+                  icon,
+                  size: 16,
+                  color: filled && enabled
+                      ? CozyPalette.cardSurface
+                      : CozyPalette.cocoaInk
+                          .withValues(alpha: enabled ? 0.9 : 0.35),
+                ),
               ),
             ),
           ),

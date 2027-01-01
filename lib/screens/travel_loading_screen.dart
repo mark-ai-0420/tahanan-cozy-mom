@@ -9,6 +9,7 @@ class TravelLoadingScreen extends StatefulWidget {
     super.key,
     required this.destination,
     required this.momOutfitColorHex,
+    this.toddlerName = 'Milo',
     this.returningHome = false,
     this.onComplete,
     this.enableAutoTimer = true,
@@ -16,6 +17,7 @@ class TravelLoadingScreen extends StatefulWidget {
 
   final OutingDestination destination;
   final String momOutfitColorHex;
+  final String toddlerName;
   final bool returningHome;
   final VoidCallback? onComplete;
   final bool enableAutoTimer;
@@ -117,202 +119,207 @@ class _TravelLoadingScreenState extends State<TravelLoadingScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: CozyPalette.cream,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+      body: Semantics(
+        button: true,
+        label: 'Skip travel animation',
+        hint: 'Tap anywhere to continue immediately',
         onTap: _finish,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Full-bleed animated neighborhood travel scene
-            AnimatedBuilder(
-              animation: _progressController,
-              builder: (context, _) {
-                final progress = _progressController.value;
-                return CustomPaint(
-                  painter: TravelScenePainter(
-                    destination: widget.destination,
-                    progress: progress,
-                    timeSeconds: progress * 4.8,
-                    momOutfitColorHex: widget.momOutfitColorHex,
-                    returningHome: widget.returningHome,
-                  ),
-                );
-              },
-            ),
-
-            // Top title badge
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: CozyPalette.cardSurface.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: CozyPalette.softBorder,
-                          width: 1.4,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: CozyPalette.cocoaInk.withValues(alpha: 0.1),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            widget.returningHome
-                                ? Icons.home_rounded
-                                : (widget.destination ==
-                                        OutingDestination.palengkeMarket
-                                    ? Icons.shopping_basket_rounded
-                                    : Icons.storefront_rounded),
-                            color: CozyPalette.terracotta,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _title,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                color: CozyPalette.cocoaInk,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _finish,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Full-bleed animated neighborhood travel scene
+              AnimatedBuilder(
+                animation: _progressController,
+                builder: (context, _) {
+                  final progress = _progressController.value;
+                  return CustomPaint(
+                    painter: TravelScenePainter(
+                      destination: widget.destination,
+                      progress: progress,
+                      timeSeconds: progress * 4.8,
+                      momOutfitColorHex: widget.momOutfitColorHex,
+                      toddlerName: widget.toddlerName,
+                      returningHome: widget.returningHome,
                     ),
+                  );
+                },
+              ),
 
-                    // Bottom progress card + cozy tip pill
-                    Container(
-                      constraints: const BoxConstraints(maxWidth: 380),
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                      decoration: BoxDecoration(
-                        color: CozyPalette.cardSurface.withValues(alpha: 0.94),
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: CozyPalette.softBorder,
-                          width: 1.4,
+              // Top title badge & bottom progress card
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: CozyPalette.cocoaInk.withValues(alpha: 0.12),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
+                        decoration: BoxDecoration(
+                          color: CozyPalette.cardSurface.withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: CozyPalette.softBorder,
+                            width: 1.4,
                           ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Tip pill
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
+                          boxShadow: [
+                            BoxShadow(
+                              color: CozyPalette.cocoaInk.withValues(alpha: 0.1),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
                             ),
-                            decoration: BoxDecoration(
-                              color: CozyPalette.butterYellow
-                                  .withValues(alpha: 0.55),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color:
-                                    CozyPalette.warmAmber.withValues(alpha: 0.7),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              widget.returningHome
+                                  ? Icons.home_rounded
+                                  : (widget.destination ==
+                                          OutingDestination.palengkeMarket
+                                      ? Icons.shopping_basket_rounded
+                                      : Icons.storefront_rounded),
+                              color: CozyPalette.terracotta,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _title,
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: CozyPalette.cocoaInk,
+                                ),
                               ),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.lightbulb_rounded,
-                                  size: 14,
-                                  color: CozyPalette.terracotta,
-                                ),
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Text(
-                                    _selectedTip,
-                                    textAlign: TextAlign.center,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: CozyPalette.cocoaInk,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 12),
+                          ],
+                        ),
+                      ),
 
-                          // Smooth progress bar
-                          AnimatedBuilder(
-                            animation: _progressController,
-                            builder: (context, _) {
-                              final val =
-                                  _progressController.value.clamp(0.0, 1.0);
-                              return ClipRRect(
+                      // Bottom progress card + cozy tip pill
+                      Container(
+                        constraints: const BoxConstraints(maxWidth: 380),
+                        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                        decoration: BoxDecoration(
+                          color: CozyPalette.cardSurface.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(
+                            color: CozyPalette.softBorder,
+                            width: 1.4,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: CozyPalette.cocoaInk.withValues(alpha: 0.12),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: CozyPalette.butterYellow
+                                    .withValues(alpha: 0.55),
                                 borderRadius: BorderRadius.circular(999),
-                                child: Container(
-                                  height: 10,
-                                  width: double.infinity,
-                                  color: CozyPalette.softBorder
+                                border: Border.all(
+                                  color: CozyPalette.warmAmber
                                       .withValues(alpha: 0.7),
-                                  child: FractionallySizedBox(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: val,
-                                    child: Container(
-                                      decoration: BoxDecoration(
-                                        gradient: const LinearGradient(
-                                          colors: [
-                                            CozyPalette.warmAmber,
-                                            CozyPalette.terracotta,
-                                          ],
-                                        ),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.lightbulb_rounded,
+                                    size: 14,
+                                    color: CozyPalette.terracotta,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      _selectedTip,
+                                      textAlign: TextAlign.center,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: CozyPalette.cocoaInk,
                                       ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Tap anywhere to skip',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color:
-                                  CozyPalette.cocoaInk.withValues(alpha: 0.62),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 12),
+
+                            AnimatedBuilder(
+                              animation: _progressController,
+                              builder: (context, _) {
+                                final val =
+                                    _progressController.value.clamp(0.0, 1.0);
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: Container(
+                                    height: 10,
+                                    width: double.infinity,
+                                    color: CozyPalette.softBorder
+                                        .withValues(alpha: 0.7),
+                                    child: FractionallySizedBox(
+                                      alignment: Alignment.centerLeft,
+                                      widthFactor: val,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [
+                                              CozyPalette.warmAmber,
+                                              CozyPalette.terracotta,
+                                            ],
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Tap anywhere to skip',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: CozyPalette.cocoaInk
+                                    .withValues(alpha: 0.62),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

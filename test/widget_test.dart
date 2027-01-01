@@ -49,10 +49,7 @@ void main() {
 
     expect(find.text('Tahanan'), findsOneWidget);
     expect(find.text('Start New Family'), findsOneWidget);
-
-    await tester.tap(find.text('Start New Family'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Move Into Tahanan'), findsOneWidget);
 
     final moveInButton = find.text('Move Into Tahanan');
     await tester.ensureVisible(moveInButton);

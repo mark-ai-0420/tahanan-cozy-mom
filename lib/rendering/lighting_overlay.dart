@@ -24,57 +24,100 @@ class LampAnchor {
 /// lavender-indigo twilight blends with luminous golden-amber lamp pools
 /// controlled by `settings.nightWarmth` (`0.5 .. 1.0`).
 abstract final class LightingOverlay {
-  /// Returns `(topColor, bottomColor)` for the sky seen through the capiz window.
+  /// Smooth Hermite interpolation in `[0, 1]` between [edge0] and [edge1].
+  static double smoothstep(double edge0, double edge1, double x) {
+    if (edge1 == edge0) return x >= edge1 ? 1.0 : 0.0;
+    final t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+  }
+
+  /// Continuous dawn brightness ramp (`0.0` before 5:30 AM -> `1.0` at 7:30 AM).
+  static double dawnRamp(int minuteOfDay) =>
+      smoothstep(330.0, 450.0, minuteOfDay.toDouble().clamp(0.0, 1439.0));
+
+  /// Continuous dusk progression ramp (`0.0` before 4:00 PM -> `1.0` at 7:00 PM).
+  static double duskRamp(int minuteOfDay) =>
+      smoothstep(960.0, 1140.0, minuteOfDay.toDouble().clamp(0.0, 1439.0));
+
+  /// Smooth night factor (`1.0` at night, `0.0` midday), zero boolean snaps.
+  static double nightRamp(int minuteOfDay) {
+    final m = minuteOfDay.toDouble().clamp(0.0, 1439.0);
+    final beforeDawn = 1.0 - smoothstep(330.0, 450.0, m);
+    final afterSunset = smoothstep(960.0, 1140.0, m);
+    return (beforeDawn + afterSunset).clamp(0.0, 1.0);
+  }
+
+  /// Warm peach-gold horizon factor peaking at dawn (`330..450`) and dusk (`960..1140`).
+  static double goldenHourFactor(int minuteOfDay) {
+    final m = minuteOfDay.toDouble().clamp(0.0, 1439.0);
+    final dawnPeak = math.sin(smoothstep(330.0, 480.0, m) * math.pi);
+    final duskPeak = math.sin(smoothstep(940.0, 1160.0, m) * math.pi);
+    return math.max(dawnPeak, duskPeak).clamp(0.0, 1.0);
+  }
+
+  /// Returns continuous `(topColor, bottomColor)` for the sky seen through windows & balcony.
   static (Color, Color) windowSkyColors(int minuteOfDay) {
     final m = minuteOfDay.toDouble().clamp(0.0, 1439.0);
-    if (m < 330) {
-      // Cozy night sky (pastel lavender indigo, never black)
-      return (const Color(0xFF4A4E79), const Color(0xFF7B6F9C));
+    const nightTop = Color(0xFF4A4E79);
+    const nightBot = Color(0xFF7B6F9C);
+    const sunriseMidTop = Color(0xFF7D93BD);
+    const sunriseMidBot = Color(0xFFEDB69F);
+    const morningTop = Color(0xFF9AC6E5);
+    const morningBot = Color(0xFFFDE3BA);
+    const dayTop = Color(0xFF91C9EA);
+    const dayBot = Color(0xFFEAF7FC);
+    const sunsetTop = Color(0xFFD69CB2);
+    const sunsetBot = Color(0xFFF9C88E);
+
+    if (m < 330) return (nightTop, nightBot);
+    if (m < 390) {
+      final t = smoothstep(330.0, 390.0, m);
+      return (
+        Color.lerp(nightTop, sunriseMidTop, t)!,
+        Color.lerp(nightBot, sunriseMidBot, t)!,
+      );
     }
     if (m < 450) {
-      // Sunrise peach-butter glow
-      final t = (m - 330) / 120.0;
+      final t = smoothstep(390.0, 450.0, m);
       return (
-        Color.lerp(const Color(0xFF6A70A3), const Color(0xFF9AC6E5), t)!,
-        Color.lerp(const Color(0xFFEAAC9E), const Color(0xFFFDE3BA), t)!,
+        Color.lerp(sunriseMidTop, morningTop, t)!,
+        Color.lerp(sunriseMidBot, morningBot, t)!,
       );
     }
     if (m < 600) {
-      // Bright fresh morning
-      final t = (m - 450) / 150.0;
+      final t = smoothstep(450.0, 600.0, m);
       return (
-        Color.lerp(const Color(0xFF9AC6E5), const Color(0xFF91C9EA), t)!,
-        Color.lerp(const Color(0xFFFDE3BA), const Color(0xFFEAF7FC), t)!,
+        Color.lerp(morningTop, dayTop, t)!,
+        Color.lerp(morningBot, dayBot, t)!,
       );
     }
-    if (m < 960) {
-      // Sunny afternoon
-      return (const Color(0xFF91C9EA), const Color(0xFFEAF7FC));
-    }
+    if (m < 960) return (dayTop, dayBot);
     if (m < 1140) {
-      // Golden mango sunset
-      final t = (m - 960) / 180.0;
+      final t = smoothstep(960.0, 1140.0, m);
       return (
-        Color.lerp(const Color(0xFF91C9EA), const Color(0xFFD69CB2), t)!,
-        Color.lerp(const Color(0xFFEAF7FC), const Color(0xFFF9C88E), t)!,
+        Color.lerp(dayTop, sunsetTop, t)!,
+        Color.lerp(dayBot, sunsetBot, t)!,
       );
     }
     if (m < 1260) {
-      // Dusk fading into soft lantern twilight
-      final t = (m - 1140) / 120.0;
+      final t = smoothstep(1140.0, 1260.0, m);
       return (
-        Color.lerp(const Color(0xFFD69CB2), const Color(0xFF4A4E79), t)!,
-        Color.lerp(const Color(0xFFF9C88E), const Color(0xFF7B6F9C), t)!,
+        Color.lerp(sunsetTop, nightTop, t)!,
+        Color.lerp(sunsetBot, nightBot, t)!,
       );
     }
-    return (const Color(0xFF4A4E79), const Color(0xFF7B6F9C));
+    return (nightTop, nightBot);
   }
 
-  /// Returns ambient viewport backdrop gradient outside the cutaway diorama.
-  static (Color, Color) backdropColors(int minuteOfDay, double nightWarmth) {
+  /// Returns continuous ambient viewport backdrop gradient outside the cutaway diorama.
+  /// All boundary endpoints match cleanly (eliminating the 7:00 AM jump!).
+  static (Color, Color) backdropColors(
+    int minuteOfDay,
+    double nightWarmth, {
+    double weatherDim = 0.0,
+  }) {
     final m = minuteOfDay.toDouble().clamp(0.0, 1439.0);
     final warmth = ((nightWarmth - 0.5) * 2.0).clamp(0.0, 1.0);
-    // Dreamy deepened Filipino twilight indigo-navy (cozy evening ambiance)
     final warmNightTop = Color.lerp(
       const Color(0xFF232446),
       const Color(0xFF2D2A52),
@@ -85,43 +128,50 @@ abstract final class LightingOverlay {
       const Color(0xFF473963),
       warmth,
     )!;
+    const dawnCreamTop = Color(0xFFFFF5DF);
+    const dawnCreamBot = Color(0xFFFADAB7);
+    const dayTop = Color(0xFFFFF8EE);
+    const dayBot = Color(0xFFF5E6D3);
+    const duskTop = Color(0xFFF7D6BF);
+    const duskBot = Color(0xFFE7B3A4);
 
-    if (m < 330 || m >= 1200) return (warmNightTop, warmNightBot);
-    if (m < 420) {
-      // Sunrise transition from deep night into bright morning cream-peach
-      final t = (m - 330) / 90.0;
-      return (
-        Color.lerp(warmNightTop, const Color(0xFFFFF4DC), t)!,
-        Color.lerp(warmNightBot, const Color(0xFFFADAB5), t)!,
-      );
+    Color top;
+    Color bot;
+    if (m < 330 || m >= 1200) {
+      top = warmNightTop;
+      bot = warmNightBot;
+    } else if (m < 420) {
+      final t = smoothstep(330.0, 420.0, m);
+      top = Color.lerp(warmNightTop, dawnCreamTop, t)!;
+      bot = Color.lerp(warmNightBot, dawnCreamBot, t)!;
+    } else if (m < 630) {
+      final t = smoothstep(420.0, 630.0, m);
+      top = Color.lerp(dawnCreamTop, dayTop, t)!;
+      bot = Color.lerp(dawnCreamBot, dayBot, t)!;
+    } else if (m < 960) {
+      top = dayTop;
+      bot = dayBot;
+    } else if (m < 1080) {
+      final t = smoothstep(960.0, 1080.0, m);
+      top = Color.lerp(dayTop, duskTop, t)!;
+      bot = Color.lerp(dayBot, duskBot, t)!;
+    } else {
+      final t = smoothstep(1080.0, 1200.0, m);
+      top = Color.lerp(duskTop, warmNightTop, t)!;
+      bot = Color.lerp(duskBot, warmNightBot, t)!;
     }
-    if (m < 630) {
-      // Bright sunlit morning cream/peach-gold!
-      final t = (m - 420) / 210.0;
-      return (
-        Color.lerp(const Color(0xFFFFF6E2), const Color(0xFFFFF8EE), t)!,
-        Color.lerp(const Color(0xFFFADCB9), const Color(0xFFF5E6D3), t)!,
-      );
+
+    final dim = weatherDim.clamp(0.0, 1.0);
+    if (dim > 0.01) {
+      top = Color.lerp(top, const Color(0xFFBAC4D6), dim * 0.34)!;
+      bot = Color.lerp(bot, const Color(0xFF9EA6BA), dim * 0.32)!;
     }
-    if (m < 960) {
-      return (const Color(0xFFFFF8EE), const Color(0xFFF5E6D3));
-    }
-    if (m < 1080) {
-      final t = (m - 960) / 120.0;
-      return (
-        Color.lerp(const Color(0xFFFFF8EE), const Color(0xFFF7D6BF), t)!,
-        Color.lerp(const Color(0xFFF5E6D3), const Color(0xFFE7B3A4), t)!,
-      );
-    }
-    final t = (m - 1080) / 120.0;
-    return (
-      Color.lerp(const Color(0xFFF7D6BF), warmNightTop, t)!,
-      Color.lerp(const Color(0xFFE7B3A4), warmNightBot, t)!,
-    );
+    return (top, bot);
   }
 
-  /// Paints sunlit morning warmth, golden-hour wash, or darkened twilight veil
-  /// punched out by luminous warm amber halos around every lit [LampAnchor].
+  /// Paints sunlit morning warmth, golden-hour wash, rainy overcast softness, or
+  /// smooth room-scoped twilight veil punched out by tinted warm halos around
+  /// every lit [LampAnchor].
   static void paintRoomLighting(
     Canvas canvas,
     Size size, {
@@ -130,23 +180,67 @@ abstract final class LightingOverlay {
     required double nightWarmth,
     required double timeSeconds,
     required List<LampAnchor> lampAnchors,
+    Path? roomClipPath,
+    double weatherDim = 0.0,
   }) {
     final rect = Offset.zero & size;
     final m = minuteOfDay.toDouble().clamp(0.0, 1439.0);
-    final isMorningSun = m >= 360 && m < 630;
-    final isDawnFade = m >= 300 && m < 360;
-    final isNightWindow = m < 360 || m >= 1050;
-    final eveningBlend = isMorningSun
-        ? 0.0
-        : isDawnFade
-            ? ((360 - m) / 60.0).clamp(0.0, 1.0) * (1.0 - daylightFactor).clamp(0.0, 1.0)
-            : (1.0 - daylightFactor).clamp(0.0, 1.0);
+    final dawn = dawnRamp(minuteOfDay);
+    final dusk = duskRamp(minuteOfDay);
+    final nightMask = ((1.0 - dawn) + dusk).clamp(0.0, 1.0);
+    final eveningBlend = (nightMask *
+            (0.35 + 0.65 * (1.0 - daylightFactor).clamp(0.0, 1.0)))
+        .clamp(0.0, 1.0);
     final warmthFactor = nightWarmth.clamp(0.5, 1.0);
     final pulse = 1.0 + math.sin(timeSeconds * 1.9) * 0.04;
+    final dim = weatherDim.clamp(0.0, 1.0);
 
-    // 1. Subtle sunny morning / golden sunset wash OR true darkened twilight veil w/ lamp cutouts
-    if (isNightWindow && eveningBlend > 0.12) {
-      final veilFactor = ((eveningBlend - 0.12) / 0.88).clamp(0.0, 1.0);
+    // 1. Subtle overcast wash for tropical rainstorms
+    if (dim > 0.01) {
+      canvas.save();
+      if (roomClipPath != null) canvas.clipPath(roomClipPath);
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = const Color(0xFF7B8AA8).withValues(alpha: dim * 0.16)
+          ..blendMode = BlendMode.multiply,
+      );
+      canvas.restore();
+    }
+
+    // 2. Smooth golden morning & sunset washes (zero sudden snaps)
+    final morningKiss = math.sin(smoothstep(340.0, 640.0, m) * math.pi) *
+        (1.0 - dim * 0.7);
+    final sunsetKiss = math.sin(smoothstep(930.0, 1120.0, m) * math.pi) *
+        (1.0 - dim * 0.65);
+
+    if (morningKiss > 0.02 || sunsetKiss > 0.02) {
+      canvas.save();
+      if (roomClipPath != null) canvas.clipPath(roomClipPath);
+      if (morningKiss > 0.02) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = const Color(0xFFFFE4A8)
+                .withValues(alpha: (morningKiss * 0.09).clamp(0.0, 0.10))
+            ..blendMode = BlendMode.multiply,
+        );
+      }
+      if (sunsetKiss > 0.02) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = const Color(0xFFFFBE7B)
+                .withValues(alpha: (sunsetKiss * 0.18).clamp(0.0, 0.20))
+            ..blendMode = BlendMode.multiply,
+        );
+      }
+      canvas.restore();
+    }
+
+    // 3. Smooth darkened twilight veil punched out by lit lamps (room-scoped saveLayer!)
+    if (eveningBlend > 0.06) {
+      final veilFactor = smoothstep(0.06, 0.96, eveningBlend);
       final veilAlpha = (veilFactor * 0.58).clamp(0.0, 0.58);
       final veilColor = Color.lerp(
         const Color(0xFF1F1E3E),
@@ -154,64 +248,55 @@ abstract final class LightingOverlay {
         (warmthFactor - 0.5) * 0.45,
       )!;
 
-      canvas.saveLayer(rect, Paint());
-      canvas.drawRect(
-        rect,
-        Paint()..color = veilColor.withValues(alpha: veilAlpha),
-      );
-      // Punch soft feathered light cutouts for every LIT lamp anchor!
-      // Any lamp toggled OFF is excluded by the caller so its corner stays dark.
-      for (final lamp in lampAnchors) {
-        final wideR = lamp.radius * 1.48 * pulse;
-        final strength = lamp.strength.clamp(0.35, 1.0);
-        final punch = (0.94 * strength).clamp(0.0, 0.96);
-        final cutoutShader = RadialGradient(
-          colors: [
-            Colors.black.withValues(alpha: punch),
-            Colors.black.withValues(alpha: punch * 0.62),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.48, 1.0],
-        ).createShader(Rect.fromCircle(center: lamp.position, radius: wideR));
-        canvas.drawCircle(
-          lamp.position,
-          wideR,
-          Paint()
-            ..shader = cutoutShader
-            ..blendMode = BlendMode.dstOut,
+      final layerBounds = roomClipPath != null
+          ? roomClipPath.getBounds().inflate(6.0).intersect(rect)
+          : rect;
+      if (!layerBounds.isEmpty) {
+        canvas.save();
+        if (roomClipPath != null) {
+          canvas.clipPath(roomClipPath);
+        }
+        canvas.saveLayer(layerBounds, Paint());
+        canvas.drawRect(
+          layerBounds,
+          Paint()..color = veilColor.withValues(alpha: veilAlpha),
         );
+        // Punch soft feathered light cutouts for every LIT lamp anchor!
+        for (final lamp in lampAnchors) {
+          final wideR = lamp.radius * 1.48 * pulse;
+          final strength = lamp.strength.clamp(0.35, 1.0);
+          final punch = (0.94 * strength).clamp(0.0, 0.96);
+          final cutoutShader = RadialGradient(
+            colors: [
+              Colors.black.withValues(alpha: punch),
+              Colors.black.withValues(alpha: punch * 0.62),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.48, 1.0],
+          ).createShader(Rect.fromCircle(center: lamp.position, radius: wideR));
+          canvas.drawCircle(
+            lamp.position,
+            wideR,
+            Paint()
+              ..shader = cutoutShader
+              ..blendMode = BlendMode.dstOut,
+          );
+        }
+        canvas.restore();
+        canvas.restore();
       }
-      canvas.restore();
-    } else if (m >= 960 && m < 1050) {
-      // Golden sunset honey glow
-      final t = math.sin(((m - 960) / 90.0) * math.pi);
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = const Color(0xFFFFBE7B).withValues(alpha: (0.08 + t * 0.12).clamp(0.0, 0.22))
-          ..blendMode = BlendMode.multiply,
-      );
-    } else if (isMorningSun) {
-      // Fresh warm golden morning sunlight kiss
-      final t = math.sin(((m - 360) / 270.0) * math.pi);
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = const Color(0xFFFFE4A8).withValues(alpha: (0.04 + t * 0.06).clamp(0.0, 0.10))
-          ..blendMode = BlendMode.multiply,
-      );
-    } else {
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = const Color(0xFFFFF4DE).withValues(alpha: 0.03)
-          ..blendMode = BlendMode.multiply,
-      );
     }
 
-    // 2. Luminous golden-amber lamp pools layered over every lit lamp
-    final lampGlowIntensity = (0.14 + eveningBlend * 0.86) * warmthFactor;
+    // 4. Luminous lamp pools tinted by each LampAnchor.color
+    final lampGlowIntensity =
+        (0.14 + eveningBlend * 0.86 + dim * 0.14) * warmthFactor;
     if (lampGlowIntensity > 0.08 && lampAnchors.isNotEmpty) {
+      canvas.save();
+      if (roomClipPath != null) {
+        // Allow a soft spill around lamps just outside room walls (e.g. porch bulb)
+        final spillBounds = roomClipPath.getBounds().inflate(36.0).intersect(rect);
+        canvas.clipRect(spillBounds);
+      }
       for (final lamp in lampAnchors) {
         final wideR = lamp.radius * 1.48 * pulse;
         final strength = lamp.strength.clamp(0.25, 1.0);
@@ -219,12 +304,17 @@ abstract final class LightingOverlay {
         final midAlpha = (0.40 * lampGlowIntensity * strength).clamp(0.0, 0.46);
         final coreAlpha = (0.56 * lampGlowIntensity * strength).clamp(0.0, 0.60);
 
-        // Soft wide golden wash cast onto surrounding walls & furniture
+        final baseTint = lamp.color;
+        final outerWarm = Color.lerp(baseTint, const Color(0xFFFFB24F), 0.38)!;
+        final midWarm = Color.lerp(baseTint, const Color(0xFFFFF1B3), 0.34)!;
+        final coreWarm = Color.lerp(baseTint, const Color(0xFFFFFCE3), 0.72)!;
+
+        // Soft wide wash cast onto surrounding walls & furniture
         final outerShader = RadialGradient(
           colors: [
-            const Color(0xFFFFD87A).withValues(alpha: outerAlpha),
-            const Color(0xFFFFB24F).withValues(alpha: outerAlpha * 0.55),
-            const Color(0xFFFFB24F).withValues(alpha: 0.0),
+            baseTint.withValues(alpha: outerAlpha),
+            outerWarm.withValues(alpha: outerAlpha * 0.55),
+            outerWarm.withValues(alpha: 0.0),
           ],
           stops: const [0.0, 0.46, 1.0],
         ).createShader(Rect.fromCircle(center: lamp.position, radius: wideR));
@@ -234,13 +324,13 @@ abstract final class LightingOverlay {
           Paint()..shader = outerShader,
         );
 
-        // Crisp mid honey halo right around the lampshade / pendant / fairy lights
+        // Crisp mid halo right around the lampshade / pendant / fairy lights
         final midR = lamp.radius * 0.62 * pulse;
         final midShader = RadialGradient(
           colors: [
-            const Color(0xFFFFF1B3).withValues(alpha: coreAlpha),
-            const Color(0xFFFFCB63).withValues(alpha: midAlpha),
-            const Color(0xFFFFCB63).withValues(alpha: 0.0),
+            midWarm.withValues(alpha: coreAlpha),
+            baseTint.withValues(alpha: midAlpha),
+            baseTint.withValues(alpha: 0.0),
           ],
           stops: const [0.0, 0.42, 1.0],
         ).createShader(Rect.fromCircle(center: lamp.position, radius: midR));
@@ -250,14 +340,18 @@ abstract final class LightingOverlay {
           Paint()..shader = midShader,
         );
 
-        // Warm incandescent center bloom for floor/table/pendant bulbs
+        // Warm incandescent center bloom for floor/table/pendant/porch bulbs
         if (strength >= 0.7) {
           final coreR = lamp.radius * 0.20 * pulse;
           final coreShader = RadialGradient(
             colors: [
-              const Color(0xFFFFFCE3).withValues(alpha: (0.78 * lampGlowIntensity).clamp(0.0, 0.82)),
-              const Color(0xFFFFDF85).withValues(alpha: (0.42 * lampGlowIntensity).clamp(0.0, 0.46)),
-              const Color(0xFFFFDF85).withValues(alpha: 0.0),
+              coreWarm.withValues(
+                alpha: (0.78 * lampGlowIntensity).clamp(0.0, 0.82),
+              ),
+              midWarm.withValues(
+                alpha: (0.42 * lampGlowIntensity).clamp(0.0, 0.46),
+              ),
+              midWarm.withValues(alpha: 0.0),
             ],
             stops: const [0.0, 0.45, 1.0],
           ).createShader(Rect.fromCircle(center: lamp.position, radius: coreR));
@@ -268,11 +362,12 @@ abstract final class LightingOverlay {
           );
         }
       }
+      canvas.restore();
     }
 
-    // 3. Soft cozy twilight frame vignette around viewport edges
-    if (eveningBlend > 0.20) {
-      final vigAlpha = (eveningBlend * 0.24).clamp(0.0, 0.26);
+    // 5. Soft cozy twilight frame vignette around viewport edges
+    if (eveningBlend > 0.16) {
+      final vigAlpha = (smoothstep(0.16, 1.0, eveningBlend) * 0.24).clamp(0.0, 0.26);
       final vigShader = RadialGradient(
         radius: 0.92,
         colors: [

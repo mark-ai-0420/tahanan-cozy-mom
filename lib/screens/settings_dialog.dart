@@ -1,11 +1,13 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tahanan_cozy_mom/audio/cozy_audio_service.dart';
 import 'package:tahanan_cozy_mom/models/models.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
 import 'package:tahanan_cozy_mom/state/game_controller.dart';
 
-/// Cozy settings modal controlling audio ambiance, nighttime lamp warmth,
-/// manual saving, family reset confirmation, and a quick How-to-Play guide.
+/// Cozy settings modal controlling audio ambiance, nature sounds, weather effects,
+/// nighttime lamp warmth, manual saving, reset confirmation, and How-to-Play.
 class SettingsDialog extends StatefulWidget {
   const SettingsDialog({
     super.key,
@@ -26,33 +28,77 @@ class _SettingsDialogState extends State<SettingsDialog> {
   bool _confirmingReset = false;
   bool _showHowToPlay = false;
   bool _justSaved = false;
+  Timer? _savedResetTimer;
+
+  @override
+  void dispose() {
+    _savedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _clearJustSaved() {
+    _savedResetTimer?.cancel();
+    if (_justSaved && mounted) {
+      setState(() => _justSaved = false);
+    } else {
+      _justSaved = false;
+    }
+  }
 
   void _applySettings({
     bool? bgmEnabled,
     bool? sfxEnabled,
+    bool? ambientEnabled,
+    bool? weatherEnabled,
     double? bgmVolume,
     double? sfxVolume,
     double? nightWarmth,
   }) {
+    _clearJustSaved();
     final next = widget.controller.state.settings.copyWith(
       bgmEnabled: bgmEnabled,
       sfxEnabled: sfxEnabled,
+      ambientEnabled: ambientEnabled,
+      weatherEnabled: weatherEnabled,
       bgmVolume: bgmVolume,
       sfxVolume: sfxVolume,
       nightWarmth: nightWarmth,
     );
     widget.controller.updateSettings(next);
     widget.audio?.syncSettings(next);
+    widget.audio?.syncAmbient(
+      widget.controller.state.weather,
+      widget.controller.daylightFactor,
+      next.ambientEnabled,
+    );
+  }
+
+  void _handleCycleWeather() {
+    _clearJustSaved();
+    final nextWeather = widget.controller.cycleWeather();
+    widget.audio?.playTap();
+    widget.audio?.syncAmbient(
+      nextWeather,
+      widget.controller.daylightFactor,
+      widget.controller.state.settings.ambientEnabled,
+    );
   }
 
   Future<void> _handleSaveNow() async {
+    _savedResetTimer?.cancel();
     widget.audio?.playSuccess();
     await widget.controller.saveNow();
     if (!mounted) return;
     setState(() => _justSaved = true);
+    _savedResetTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) {
+        setState(() => _justSaved = false);
+      }
+    });
   }
 
   Future<void> _handleConfirmReset() async {
+    _savedResetTimer?.cancel();
     widget.audio?.playTap();
     await widget.controller.resetGame();
     if (!mounted) return;
@@ -68,6 +114,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
       listenable: widget.controller,
       builder: (context, _) {
         final settings = widget.controller.state.settings;
+        final weather = widget.controller.state.weather;
 
         return Dialog(
           backgroundColor: CozyPalette.cream,
@@ -178,12 +225,129 @@ class _SettingsDialogState extends State<SettingsDialog> {
                             : null,
                         onChangeEnd: (_) => widget.audio?.playTap(),
                       ),
+                      const Divider(height: 10, color: CozyPalette.softBorder),
+                      Row(
+                        children: [
+                          const Icon(Icons.air_rounded,
+                              size: 19, color: CozyPalette.skyBlue),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Ambient Nature Sounds',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                    color: CozyPalette.cocoaInk,
+                                  ),
+                                ),
+                                Text(
+                                  'Birds, crickets & gentle rain beds',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: CozyPalette.cocoaInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: settings.ambientEnabled,
+                            onChanged: (val) {
+                              _applySettings(ambientEnabled: val);
+                              widget.audio?.playTap();
+                            },
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  // Night Lighting Warmth
+                  // Cozy Weather Effects + Night Lighting Warmth
                   _sectionCard(
                     children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.cloud_rounded,
+                              size: 19, color: CozyPalette.skyBlue),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Cozy Weather Effects',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                    color: CozyPalette.cocoaInk,
+                                  ),
+                                ),
+                                Text(
+                                  'Sunny rays, breeze leaves & soft rain',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: CozyPalette.cocoaInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: settings.weatherEnabled,
+                            onChanged: (val) {
+                              _applySettings(weatherEnabled: val);
+                              widget.audio?.playTap();
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ActionChip(
+                            avatar: Text(
+                              weather.emoji,
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            label: Text(
+                              'Cycle Weather (${weather.label})',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: CozyPalette.cocoaInk,
+                              ),
+                            ),
+                            backgroundColor: settings.weatherEnabled
+                                ? CozyPalette.skyBlue.withValues(alpha: 0.25)
+                                : CozyPalette.cream,
+                            side: BorderSide(
+                              color: settings.weatherEnabled
+                                  ? CozyPalette.skyBlue
+                                  : CozyPalette.softBorder,
+                            ),
+                            onPressed: settings.weatherEnabled
+                                ? _handleCycleWeather
+                                : null,
+                          ),
+                          if (!settings.weatherEnabled)
+                            Text(
+                              'Paused on sunny skies',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: CozyPalette.cocoaInk
+                                    .withValues(alpha: 0.65),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const Divider(height: 16, color: CozyPalette.softBorder),
                       Row(
                         children: [
                           const Icon(Icons.wb_twilight_rounded,
@@ -217,7 +381,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
                               vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: CozyPalette.warmAmber.withValues(alpha: 0.35),
+                              color:
+                                  CozyPalette.warmAmber.withValues(alpha: 0.35),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
@@ -270,7 +435,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         selectedMode: settings.pacingMode,
                         icon: Icons.wb_sunny_rounded,
                         iconColor: CozyPalette.warmAmber,
-                        subtitle: '~6 min/day · pause or speed up anytime',
+                        subtitle: '~6 min/day at 1× · pause or speed up anytime',
                       ),
                       const SizedBox(height: 8),
                       _buildPacingTile(
@@ -379,7 +544,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                           '• Feed, play with, bathe & nap your toddler for milestones.\n'
                           '• Sip kape anytime to restore Mom’s energy — zero fail states!\n'
                           '• Decorate rooms live & unlock the Cozy Laptop (Lv 2) for Auto-Pay & meal planning.\n'
-                          '• Answer your husband’s calls for 6:30 PM grocery pickups & plan cozy dates!',
+                          '• Answer your husband’s calls for 5:00 PM grocery pickups & plan cozy dates!',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
@@ -484,6 +649,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         color: Colors.transparent,
         child: InkWell(
           onTap: () {
+            _clearJustSaved();
             widget.controller.setPacingMode(mode);
             widget.audio?.playTap();
           },

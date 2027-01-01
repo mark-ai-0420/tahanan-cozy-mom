@@ -17,6 +17,54 @@ String formatPeso(int amount) {
   return negative ? '-₱$buffer' : '₱$buffer';
 }
 
+/// Subtle plush spring press-scale wrapper (`1.0 -> 0.96`, `110ms` `easeOutBack`)
+/// that listens to raw pointer events so it never competes with `InkWell` gestures.
+class _CozyPressScale extends StatefulWidget {
+  const _CozyPressScale({
+    required this.enabled,
+    required this.child,
+  });
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_CozyPressScale> createState() => _CozyPressScaleState();
+}
+
+class _CozyPressScaleState extends State<_CozyPressScale> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CozyPressScale oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled && _pressed) {
+      _pressed = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOutBack,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 /// Soft rounded card matching Tahanan's warm pastel aesthetic.
 class CozyCard extends StatelessWidget {
   const CozyCard({
@@ -62,7 +110,7 @@ class CozyCard extends StatelessWidget {
     );
 
     final content = Padding(padding: padding, child: child);
-    return Container(
+    final card = Container(
       margin: margin,
       decoration: decoration,
       child: onTap == null
@@ -77,6 +125,7 @@ class CozyCard extends StatelessWidget {
               ),
             ),
     );
+    return _CozyPressScale(enabled: onTap != null, child: card);
   }
 }
 
@@ -143,7 +192,7 @@ class CozyPillBadge extends StatelessWidget {
       ),
     );
 
-    return Container(
+    final pill = Container(
       decoration: BoxDecoration(
         color: bg,
         borderRadius: radius,
@@ -161,6 +210,7 @@ class CozyPillBadge extends StatelessWidget {
               ),
             ),
     );
+    return _CozyPressScale(enabled: onTap != null, child: pill);
   }
 }
 
@@ -202,9 +252,9 @@ class CozyPrimaryButton extends StatelessWidget {
         shadowColor: CozyPalette.cocoaInk.withValues(alpha: 0.2),
         padding: EdgeInsets.symmetric(
           horizontal: compact ? 12 : 18,
-          vertical: compact ? 8 : 12,
+          vertical: compact ? 9 : 12,
         ),
-        minimumSize: Size(compact ? 0 : 64, compact ? 34 : 44),
+        minimumSize: Size(compact ? 0 : 64, compact ? 40 : 44),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(compact ? 12 : 16),
@@ -215,7 +265,7 @@ class CozyPrimaryButton extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: compact ? 15 : 18),
+            Icon(icon, size: compact ? 16 : 18),
             const SizedBox(width: 5),
           ],
           Flexible(
@@ -233,7 +283,8 @@ class CozyPrimaryButton extends StatelessWidget {
       ),
     );
 
-    return expanded ? SizedBox(width: double.infinity, child: button) : button;
+    final scaled = _CozyPressScale(enabled: enabled, child: button);
+    return expanded ? SizedBox(width: double.infinity, child: scaled) : scaled;
   }
 }
 
@@ -331,17 +382,56 @@ class CozyProgressBar extends StatelessWidget {
         color: bg,
         child: TweenAnimationBuilder<double>(
           tween: Tween(begin: clamped, end: clamped),
-          duration: const Duration(milliseconds: 280),
+          duration: const Duration(milliseconds: 360),
           curve: Curves.easeOutCubic,
           builder: (context, animatedVal, _) {
+            final isFull = animatedVal >= 0.999;
             return FractionallySizedBox(
               alignment: Alignment.centerLeft,
               widthFactor: animatedVal,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: barColor,
-                  borderRadius: BorderRadius.circular(999),
-                ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: barColor,
+                      borderRadius: BorderRadius.circular(999),
+                      gradient: isFull
+                          ? LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color.lerp(barColor, Colors.white, 0.24) ??
+                                    barColor,
+                                barColor,
+                              ],
+                            )
+                          : null,
+                    ),
+                  ),
+                  if (isFull)
+                    TweenAnimationBuilder<double>(
+                      key: const ValueKey('cozy_bar_full_shimmer'),
+                      tween: Tween(begin: -1.3, end: 1.9),
+                      duration: const Duration(milliseconds: 900),
+                      curve: Curves.easeInOutCubic,
+                      builder: (context, shift, _) {
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment(shift - 0.55, -0.3),
+                              end: Alignment(shift + 0.55, 0.3),
+                              colors: [
+                                Colors.white.withValues(alpha: 0.0),
+                                Colors.white.withValues(alpha: 0.38),
+                                Colors.white.withValues(alpha: 0.0),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
               ),
             );
           },

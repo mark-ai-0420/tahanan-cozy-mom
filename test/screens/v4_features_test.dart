@@ -85,7 +85,7 @@ void main() {
 
     expect(find.text('Furniture'), findsOneWidget);
     expect(find.text('Appliances'), findsOneWidget);
-    expect(find.text('Walls & Floors'), findsOneWidget);
+    expect(find.text('Walls'), findsOneWidget);
     expect(find.text('House Tier'), findsOneWidget);
     expect(find.text('Inventory'), findsOneWidget);
     expect(find.byType(ItemArtwork), findsWidgets);
@@ -218,7 +218,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
 
     expect(find.byType(FridgeRestockScreen), findsOneWidget);
-    expect(find.text('Fridge & Pantry Restock'), findsOneWidget);
+    expect(find.text('Fridge & Pantry'), findsOneWidget);
+    expect(find.text('Fridge & Pantry Restock'), findsNothing);
     expect(controller.state.activeRoom, RoomId.kitchen);
     expect(find.text('🧊 Ref'), findsOneWidget);
     _expectNoError(tester);

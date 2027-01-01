@@ -230,19 +230,82 @@ abstract final class DialogueCatalog {
     ];
   }
 
-  /// Picks a day-appropriate husband incoming call script.
+  /// Picks a day-appropriate husband incoming call script (including Day 6+ and anniversary-eve).
   static IncomingCallEvent incomingCallForDay({
     required String husbandName,
     required String toddlerName,
     required int day,
     required int minuteOfDay,
+    int? nextAnniversaryDay,
   }) {
+    if (nextAnniversaryDay != null && day == nextAnniversaryDay - 1) {
+      return IncomingCallEvent(
+        id: 'call_day_${day}_anniv_eve',
+        callerName: husbandName,
+        title: 'Anniversary-Eve Whisper',
+        greeting:
+            'Psst, mahal! Tomorrow is our special day! Already excited to celebrate another cozy chapter with you and $toddlerName. 💞',
+        triggeredOnDay: day,
+        triggeredAtMinute: minuteOfDay,
+        options: [
+          const CallOption(
+            label: 'Pick up mango & milk for dessert!',
+            responseText:
+                'Consider it done, love! Bringing sweet treats home at 5:00 PM.',
+            loveDelta: 12,
+            deliverItemId: 'mango',
+            deliverItemQty: 2,
+            schedulesDelivery: true,
+          ),
+          const CallOption(
+            label: 'Save all your hugs for tomorrow!',
+            responseText:
+                'Promise! Counting down every hour until our cozy staycation.',
+            loveDelta: 15,
+            energyDelta: 15,
+          ),
+        ],
+      );
+    }
+
     final scripts = buildHusbandIncomingCalls(
       husbandName: husbandName,
       toddlerName: toddlerName,
       day: day,
       minuteOfDay: minuteOfDay,
     );
+    if (day >= 6) {
+      scripts.add(
+        IncomingCallEvent(
+          id: 'call_day_${day}_milestone',
+          callerName: husbandName,
+          title: 'Proud of Our Tahanan',
+          greeting:
+              'Can you believe how warm and happy our home feels lately? You make every day glow for me and $toddlerName!',
+          triggeredOnDay: day,
+          triggeredAtMinute: minuteOfDay,
+          options: [
+            const CallOption(
+              label: 'We built this together, love!',
+              responseText:
+                  'Best teammate for life! Sending ₱250 pang-merienda & extra hugs.',
+              loveDelta: 12,
+              energyDelta: 12,
+              cashBonus: 250,
+            ),
+            const CallOption(
+              label: 'Grab shrimp for pasta night!',
+              responseText:
+                  'Ooh, date-night pasta! Bringing suahe shrimp right at 5:00 PM.',
+              loveDelta: 10,
+              deliverItemId: 'shrimp',
+              deliverItemQty: 1,
+              schedulesDelivery: true,
+            ),
+          ],
+        ),
+      );
+    }
     return scripts[(day - 1) % scripts.length];
   }
 
@@ -529,13 +592,93 @@ abstract final class DialogueCatalog {
         rewardCash: 150,
         rewardXp: 28,
       ),
+      DailyQuest(
+        id: 'q_d${day}_bill',
+        title: 'Calm Budget Check',
+        description: 'Pay 1 upcoming household bill on time.',
+        kind: 'bill',
+        targetCount: 1,
+        rewardCash: 160,
+        rewardXp: 30,
+      ),
+      DailyQuest(
+        id: 'q_d${day}_grocery',
+        title: 'Palengke Run',
+        description: 'Buy groceries from the Palengke or Mart.',
+        kind: 'grocery',
+        targetCount: 1,
+        rewardCash: 150,
+        rewardXp: 28,
+      ),
     ];
 
     final start = ((day - 1) * 2) % templates.length;
     return [
       templates[start % templates.length],
-      templates[(start + 2) % templates.length],
-      templates[(start + 5) % templates.length],
+      templates[(start + 3) % templates.length],
+      templates[(start + 6) % templates.length],
     ];
+  }
+
+  /// Rotating outgoing call replies for warmth & replay variety.
+  static String outgoingReplyVariant({
+    required String actionType,
+    required int seed,
+    required String toddlerName,
+    String? itemLabel,
+    int? qty,
+  }) {
+    final variants = switch (actionType) {
+      'check_in' => [
+          'Just hearing your voice makes work lighter, mahal! See you at 5:00 PM. 💛',
+          'So glad I paused to talk to you! Sending warm hugs home right now. ☕',
+          'Best break of my whole shift — tell $toddlerName Dada loves them!',
+        ],
+      'ask_grocery' => [
+          'Got it, love! I will pick up ${qty ?? 1}× ${itemLabel ?? 'groceries'} and bring it home at 5:00 PM! 🛍️',
+          'Added ${qty ?? 1}× ${itemLabel ?? 'groceries'} to my bayong list — see you at 5:00 PM!',
+          'Copy po, kumander! Stopping by suki for ${qty ?? 1}× ${itemLabel ?? 'groceries'} after work. 🧺',
+        ],
+      'request_budget' => [
+          'Sent ₱350 for our palengke run! Thank you for taking such good care of us.',
+          'GCash sent (₱350)! Treat yourself to a tiny merienda too, mahal. 💸',
+          'Here is ₱350 extra pang-palengke — you always budget our home so wisely!',
+        ],
+      'miss_you' => [
+          'Awww uwi na ako soon! Saving all my hugs for you and $toddlerName! 😘',
+          'Counting the minutes until 5:00 PM! Miss ko na ang tawa ninyo. 💕',
+          'You just made me smile in front of my desk! Extra kisses tonight, mahal.',
+        ],
+      _ => ['Love you always, mahal!'],
+    };
+    return variants[seed.abs() % variants.length];
+  }
+
+  /// Rotating baon thank-you messages from Husband.
+  static String baonReplyVariant({
+    required String dishName,
+    required int seed,
+  }) {
+    final variants = [
+      'Salamat sa $dishName baon, mahal! Best lunch in the office — extra love for you today! 💛',
+      'Officemates are so jealous of my $dishName! Thank you for cooking with love. 🍱',
+      'Every bite of $dishName feels like a hug from home. Can’t wait to see you at 5:00 PM!',
+    ];
+    return variants[seed.abs() % variants.length];
+  }
+
+  /// Rotating toddler mood bubbles per care action.
+  static String toddlerBubbleVariant({
+    required String kind,
+    required int seed,
+  }) {
+    final variants = switch (kind) {
+      'fav_meal' => ['Yum! Love it! 🥰', 'Best bite ever! ✨', 'More Mama! 💛'],
+      'meal' => ['More please! 😋', 'Sarap! 🥣', 'Happy tummy! 😊'],
+      'play' => ['Giggle time! 🧸', 'Again, Mama! 😆', 'Yay blocks! 🌟'],
+      'bath' => ['Squeaky clean! 🫧', 'Bubble magic! 🛁', 'Fresh baby! ✨'],
+      _ => ['Mama! 😊'],
+    };
+    return variants[seed.abs() % variants.length];
   }
 }

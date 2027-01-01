@@ -48,9 +48,15 @@ double readDouble(
   double fallback = 0.0,
 ]) {
   final value = json[key];
-  if (value is double) return value;
-  if (value is num) return value.toDouble();
-  if (value is String) return double.tryParse(value) ?? fallback;
+  if (value is double) return value.isFinite ? value : fallback;
+  if (value is num) {
+    final d = value.toDouble();
+    return d.isFinite ? d : fallback;
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value);
+    return (parsed != null && parsed.isFinite) ? parsed : fallback;
+  }
   return fallback;
 }
 

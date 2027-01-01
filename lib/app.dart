@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tahanan_cozy_mom/audio/cozy_audio_service.dart';
+import 'package:tahanan_cozy_mom/models/game_state.dart';
 import 'package:tahanan_cozy_mom/rendering/cozy_palette.dart';
 import 'package:tahanan_cozy_mom/screens/home_screen.dart';
 import 'package:tahanan_cozy_mom/screens/title_screen.dart';
@@ -32,7 +33,10 @@ class _TahananAppState extends State<TahananApp> with WidgetsBindingObserver {
   late final bool _ownsAudio;
 
   bool _showTitleScreen = true;
-  bool _audioSyncedOnce = false;
+  bool _lastIsLoaded = false;
+  GameSettings? _lastSyncedSettings;
+  WeatherKind? _lastSyncedWeather;
+  int? _lastDaylightBucket;
 
   @override
   void initState() {
@@ -42,10 +46,11 @@ class _TahananAppState extends State<TahananApp> with WidgetsBindingObserver {
     _ownsAudio = widget.audio == null;
     _controller = widget.controller ?? GameController();
     _audio = widget.audio ?? CozyAudioService();
+    _lastIsLoaded = _controller.isLoaded;
     _controller.addListener(_onControllerChanged);
 
     if (_controller.isLoaded) {
-      _syncAudioAndStartBgm();
+      _syncAudioIfNeeded(forceStartBgm: true);
     } else {
       unawaited(_bootstrap());
     }
@@ -54,39 +59,90 @@ class _TahananAppState extends State<TahananApp> with WidgetsBindingObserver {
   Future<void> _bootstrap() async {
     await _controller.loadGame();
     if (!mounted) return;
-    _syncAudioAndStartBgm();
+    _syncAudioIfNeeded(forceStartBgm: true);
+    if (_controller.isLoaded != _lastIsLoaded) {
+      _lastIsLoaded = _controller.isLoaded;
+      setState(() {});
+    }
   }
 
-  void _syncAudioAndStartBgm() {
-    if (_audioSyncedOnce) return;
-    _audioSyncedOnce = true;
-    _audio.syncSettings(_controller.state.settings);
-    if (_controller.state.settings.bgmEnabled) {
+  int _daylightBucket() => _controller.daylightFactor >= 0.35 ? 1 : 0;
+
+  void _syncAudioIfNeeded({bool forceStartBgm = false}) {
+    final settings = _controller.state.settings;
+    final weather = _controller.state.weather;
+    final bucket = _daylightBucket();
+
+    final settingsChanged = _lastSyncedSettings != settings;
+    final ambientChanged =
+        settingsChanged || _lastSyncedWeather != weather || _lastDaylightBucket != bucket;
+
+    if (settingsChanged) {
+      _lastSyncedSettings = settings;
+      unawaited(_audio.syncSettings(settings));
+    }
+    if (ambientChanged) {
+      _lastSyncedWeather = weather;
+      _lastDaylightBucket = bucket;
+      unawaited(
+        _audio.syncAmbient(
+          weather,
+          _controller.daylightFactor,
+          settings.ambientEnabled && !_showTitleScreen,
+        ),
+      );
+    }
+    if ((forceStartBgm || settingsChanged) &&
+        settings.bgmEnabled &&
+        !_audio.isBgmPlaying) {
       unawaited(_audio.startBgm());
+    }
+  }
+
+  void _onFirstUserGesture() {
+    if (!_controller.isLoaded) return;
+    final settings = _controller.state.settings;
+    if (settings.bgmEnabled && !_audio.isBgmPlaying) {
+      unawaited(_audio.startBgm());
+    }
+    if (settings.ambientEnabled && !_showTitleScreen) {
+      unawaited(
+        _audio.syncAmbient(
+          _controller.state.weather,
+          _controller.daylightFactor,
+          true,
+        ),
+      );
     }
   }
 
   void _onControllerChanged() {
     if (!mounted) return;
-    _audio.syncSettings(_controller.state.settings);
-    setState(() {});
+    _syncAudioIfNeeded();
+    if (_controller.isLoaded != _lastIsLoaded) {
+      _lastIsLoaded = _controller.isLoaded;
+      setState(() {});
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
       unawaited(_controller.saveNow());
       if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden ||
           state == AppLifecycleState.detached) {
         unawaited(_audio.stopBgm());
       }
     } else if (state == AppLifecycleState.resumed) {
-      _audio.syncSettings(_controller.state.settings);
-      if (_controller.state.settings.bgmEnabled) {
-        unawaited(_audio.startBgm());
+      if (_controller.isCozyCheckInMode) {
+        _controller.applyRealTimeCheckIn();
       }
+      _lastSyncedSettings = null;
+      _syncAudioIfNeeded(forceStartBgm: true);
     }
   }
 
@@ -104,16 +160,19 @@ class _TahananAppState extends State<TahananApp> with WidgetsBindingObserver {
   }
 
   void _enterHome() {
-    _syncAudioAndStartBgm();
     setState(() {
       _showTitleScreen = false;
     });
+    _lastSyncedWeather = null;
+    _syncAudioIfNeeded(forceStartBgm: true);
   }
 
   void _resetToTitle() {
     setState(() {
       _showTitleScreen = true;
     });
+    _lastSyncedWeather = null;
+    _syncAudioIfNeeded();
   }
 
   ThemeData _buildCozyTheme() {
@@ -267,13 +326,17 @@ class _TahananAppState extends State<TahananApp> with WidgetsBindingObserver {
       );
     }
 
-    return MaterialApp(
-      title: 'Tahanan: Cozy Mom Life',
-      debugShowCheckedModeBanner: false,
-      theme: _buildCozyTheme(),
-      home: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 280),
-        child: body,
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _onFirstUserGesture(),
+      child: MaterialApp(
+        title: 'Tahanan: Cozy Mom Life',
+        debugShowCheckedModeBanner: false,
+        theme: _buildCozyTheme(),
+        home: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 280),
+          child: body,
+        ),
       ),
     );
   }

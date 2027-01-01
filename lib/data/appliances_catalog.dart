@@ -109,7 +109,7 @@ abstract final class AppliancesCatalog {
       description:
           'Reduces dishwashing chore energy by 55% after big family dinners.',
       price: 4800,
-      unlockLevel: 3,
+      unlockLevel: 6,
       room: RoomId.kitchen,
       energyDiscount: 0.55,
       affectsChores: [ChoreType.washDishes],
@@ -125,7 +125,7 @@ abstract final class AppliancesCatalog {
       description:
           'Grants +25% meal quality bonus and 15% energy savings across all kitchen cooking.',
       price: 5200,
-      unlockLevel: 3,
+      unlockLevel: 5,
       room: RoomId.kitchen,
       energyDiscount: 0.15,
       qualityBonus: 0.25,
@@ -142,7 +142,7 @@ abstract final class AppliancesCatalog {
       description:
           'Gently patrols Tahanan to auto-complete floor & toy chores over time and grants 60% discount!',
       price: 5800,
-      unlockLevel: 4,
+      unlockLevel: 6,
       room: RoomId.living,
       energyDiscount: 0.60,
       autoCleanEnabled: true,
@@ -159,7 +159,7 @@ abstract final class AppliancesCatalog {
       description:
           'Slashes laundry energy by 70% — even rainy days leave clothes smelling like sunshine.',
       price: 6500,
-      unlockLevel: 4,
+      unlockLevel: 7,
       room: RoomId.laundry,
       energyDiscount: 0.70,
       affectsChores: [ChoreType.laundry],
@@ -175,6 +175,26 @@ abstract final class AppliancesCatalog {
   };
 
   static ApplianceItem? byId(String id) => _byId[id];
+
+  /// 50% trade-in credit when upgrading from an earlier starter appliance.
+  static int tradeInCredit(String appId, List<String> ownedApplianceIds) {
+    if (appId == 'smart_washer_dryer' &&
+        ownedApplianceIds.contains('twin_tub_washer')) {
+      return 1200;
+    }
+    if (appId == 'robo_walis' && ownedApplianceIds.contains('stick_vacuum')) {
+      return 1100;
+    }
+    return 0;
+  }
+
+  /// Purchase price after applying any eligible trade-in rebate.
+  static int effectivePrice(String appId, List<String> ownedApplianceIds) {
+    final item = _byId[appId];
+    if (item == null) return 0;
+    final credit = tradeInCredit(appId, ownedApplianceIds);
+    return (item.price - credit).clamp(0, item.price);
+  }
 
   /// Computes best energy discount (capped at 0.70) for a given [choreType].
   static double bestChoreDiscount(
@@ -193,7 +213,7 @@ abstract final class AppliancesCatalog {
     return best.clamp(0.0, 0.7);
   }
 
-  /// Computes combined cooking energy discount (capped at 0.55) from owned kitchen appliances.
+  /// Computes combined cooking energy discount (capped at 0.60) from owned kitchen appliances.
   static double totalCookingEnergyDiscount(List<String> ownedApplianceIds) {
     var total = 0.0;
     for (final id in ownedApplianceIds) {
@@ -201,7 +221,7 @@ abstract final class AppliancesCatalog {
       if (item == null || !item.affectsCooking) continue;
       total += item.energyDiscount;
     }
-    return total.clamp(0.0, 0.55);
+    return total.clamp(0.0, 0.60);
   }
 
   /// Computes combined meal quality bonus from owned kitchen appliances.
@@ -213,6 +233,22 @@ abstract final class AppliancesCatalog {
       total += item.qualityBonus;
     }
     return total.clamp(0.0, 1.0);
+  }
+
+  /// Extra cooking mini-game sweet-spot width granted by owned kitchen appliances
+  /// (capped at 0.14 so player timing still feels rewarding).
+  static double cookingSweetSpotBonus(List<String> ownedApplianceIds) {
+    var total = 0.0;
+    for (final id in ownedApplianceIds) {
+      total += switch (id) {
+        'rice_cooker' => 0.04,
+        'blender' => 0.03,
+        'air_fryer' => 0.04,
+        'smart_fridge' => 0.05,
+        _ => 0.0,
+      };
+    }
+    return total.clamp(0.0, 0.14);
   }
 
   /// True when player owns any appliance that unlocks the Laptop hub.

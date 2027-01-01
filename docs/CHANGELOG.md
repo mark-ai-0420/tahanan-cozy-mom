@@ -2,7 +2,44 @@
 
 All notable feature generations and changes for **Tahanan: Cozy Mom Life** are documented here following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **Build Metadata Note**: `pubspec.yaml` currently carries `version: 1.0.0+1` (Android `versionName: 1.0.0`, `versionCode: 1`). Milestone versions below (`v1.0.0`–`v4.0.0`) track the major feature generations shipped in this repository.
+> **Build Metadata Note**: `pubspec.yaml` currently carries `version: 1.0.0+1` (Android `versionName: 1.0.0`, `versionCode: 1`). Milestone versions below (`v1.0.0`–`v5.0.0`) track the major feature generations shipped in this repository.
+
+---
+
+## [v5.0.0] — 2026-12-31
+
+### Added
+- **76 / 76 AI-Generated Watercolor Storybook Sprites (`assets/images/items/`)**: Upgraded the remaining 18 grocery items (`sheet_12_produce_b_protein`, `sheet_13_seafood_meat`, `sheet_14_pantry`, plus a rounded baby-spinach override replacing the kangkong-like pose) to pastel watercolor storybook artwork matching sheets 01–11—**zero fallback sprites remain**. All `76` PNGs (`5,327,862 B` total) are `256×256` RGBA with cleared handle/shrimp gaps and dual-backdrop QA on `#C89B6E` honey wood and `#FFF8EE` warm cream.
+- **7 New Offline ASMR & Ambient WAV Clips (`assets/audio/`)**: Added `ambient_rain.wav` (`5.00s`), `ambient_birds.wav` (`4.50s`), `ambient_crickets.wav` (`4.50s`), `fridge_pop.wav` (`0.16s`), `egg_roll.wav` (`0.24s`), `paper_stamp.wav` (`0.20s`), and `wood_thud.wav` (`0.15s`) at `22,050 Hz` mono 16-bit PCM (`650,788 B` new audio; **15 WAVs**, `2,509,514 B` total).
+- **4-Voice SFX Pool & Dynamic Ambient Channel (`lib/audio/cozy_audio_service.dart`)**: Upgraded `CozyAudioService` with a 4-voice SFX pool, `isBgmPlaying`, `playFridgePop()`, `playEggRoll()`, `playPaperStamp()`, `playWoodThud()`, weather/time-matched `syncAmbient(weather, daylightFactor, enabled)`, real `pause()`/`resume()`, `try/catch` haptics, and first-gesture BGM retry in `lib/app.dart`.
+- **Cozy Weather System (`WeatherKind`)**: Added `sunny`, `breezy`, and `rainy` weather states (`GameSettings.ambientEnabled`, `GameSettings.weatherEnabled`, `GameController.cycleWeather()`), rain streaks, *capiz* window droplets, balcony ripples, stronger breezy/rainy curtain sway, and automatic balcony plant watering on rainy days.
+- **6×6 A* Pathfinding & Expanded Character Routines**: Added obstacle-aware 6×6 A* pathfinding (no corner cutting, BFS nearest-open fallback, soft actor separation) in `RoomActorController`, plus 7 new `CharacterPose` states (`washingDishes`, `tidyingToys`, `sippingKape`, `foldingLaundry`, `carryingMilo`, `huggingMilo`, `readingBook` — 17 total), non-periodic double-blinks, mood eyes/brows, and softened cocoa-sepia watercolor outlines (`alpha: 0.68`).
+- **Ceiling Pendant Canopy & Enhanced Lighting**: Added a dedicated ceiling overlay pass for `pendant_glow_lamp` (brass canopy, dynamic cord, breeze pendulum sway, synced floor light pool), Hermite/smoothstep lighting ramps, room-scoped `saveLayer` clipping, `LampAnchor.color` tinting, grounded sun/lamp-aware shadows, sweeping floor sunbeam, balcony sky parity (`dstOut` crescent moon, sun, clouds, stars), `porchBulb` night anchor, edge-faded dust motes, and Lissajous fireflies.
+- **Post-`drawQueue` Speech Bubbles & Vector Chore Icons**: Moved speech bubbles into a post-`drawQueue` overlay pass with vertical overlap nudging, viewport clamping, `zenMode` fade (`0.28`), and grapheme-safe truncation; replaced all 6 chore bubble emojis with crisp vector icons (zero tofu glyphs).
+- **Decoupled *Alkansya* Jar, Trade-Ins & Safe-to-Spend**: Added `depositToSavingsGoal` / `withdrawFromSavingsGoal` wired to an animated glass *alkansya* jar, `unpaidDueSoonTotal` / `safeToSpendCash` banner & header pill, 50% appliance trade-in rebates (`smart_washer_dryer` `-₱1,200` with `twin_tub_washer`, `robo_walis` `-₱1,100` with `stick_vacuum`), and `moveFurnitureToRoom` / `eatDishAsMom` (`+25` energy, `+10 XP`).
+- **One-Time TahananOS Boot Splash & `"PAID"` Rubber Stamp**: Added `_TahananOsBootSplash` on first `hasLaptop` `false → true` transition, sage-green `"PAID"` rubber-stamp thump with `playPaperStamp()`, Day 7/14 recurring bill preview (`₱2,480` / `₱1,969`), and scrollable ruled Paper Notebook with quick jump pills.
+- **Phone Polaroid Lightbox & Date Polish**: Added tap-to-view Polaroid lightbox with tilt-lift animation, dashed empty-state outlines, white camera-shutter flash, candle bokeh + typewriter fade-in date cutscenes, double-book prevention, and `Ready Today! (+5 Love)` vs. `Celebrate Early`.
+- **Distinct Chore Minigames & Dish-Aware Cooking**: Added `harvestHerbs` shears prompt, 4th Kalamansi pot, *batya*/washboard → twin-tub → front-load drum progression, `dishwasher` halving `washDishes` spots (`4 → 2`), horizontal drag/swipe on sweeping & *batya* wash, dish-aware prep (palayok waves, blender swirl, air-fryer glow), golden lid-lift Serve reveal, `Serve Family Dinner`, `Eat`, and `Serve for Date Night` CTAs.
+- **TikTok ASMR Fridge Choreography**: Added responsive 5-col 10-slot Rolling Egg Tray with staggered egg roll-forward, Acrylic Turntable spin, elastic bounce-settle, `~70ms` staggered Auto-Sort cascade, always-enabled `Tidy Misplaced ✨` mode, `Place all ×N` bayong chips, zone particle bursts, freshness badges (`Fresh today` / `Day N`), and quick `Feed` / `Baon` / `Dinner` / `Eat` actions on `Glass Meal-Prep`.
+- **Clean `isDocked` Headers, Press Polish & Shortcuts**: Passed `isDocked: true` across all 7 right-pane docked screens (removing duplicate close buttons & drag handles), tightened `CozyDeskCompanionPanel` so `Quick Shortcuts` fit above the fold at `1280×800`, added `Escape` shortcut, `320–420px` desktop split clamp, `_CozyPressScale` tactile buttons (`>= 40px` hit targets), `CozyProgressBar` pearlescent sweep, `TitleScreen` sticky `Move Into Tahanan` bar + 2×2 outfit swatches + live avatar preview, and `ItemSpriteRegistry` parallel batch loader (`batchSize = 10`).
+
+### Changed
+- **Rebalanced Economy & Progression**:
+  - Starter cash `₱2,200` with decoupled *alkansya* `savingsGoal.currentSaved: ₱600` (target `₱3,200`); `HouseTier` upgrades raised to `₱8,500 / Lv.3` (*Tahanang Maaliwalas*) and `₱16,500 / Lv.5` (*Pangarap na Tahanan*).
+  - Catalog unlock gates enforced across `AppliancesCatalog` (`Lv.1, 2, 5, 6, 7`), `FurnitureCatalog` (`Lv.1–5`), `RecipesCatalog` (`Lv.1–3`), and `HouseTier` (`Lv.1, 3, 5`); `totalCookingEnergyDiscount` cap raised to `0.60` plus `cookingSweetSpotBonus` (`0..0.14`); all 14 recipe `nutritionScore` values rescaled `54–71`.
+  - `onTimeBillStreak` capped at `5` (`+₱500` payday bonus, resets on overdue); weekly Meralco (`₱880`) + Rent (`₱1,600`) on `Day % 7 == 0` and biweekly Water (`₱320`) + Toddler (`₱650`) + Wi-Fi (`₱999`) on `Day % 14 == 0` without duplicating unpaid bills.
+  - Daily call caps: `request_budget` `1×/day` (`+₱350`), `ask_grocery` (*pabili*) `2×/day`, `miss_you` `2×/day`; message (`80`) and memory (`60`) history caps; `husbandAtWork` unified with `husbandActivity` (`485..1014`).
+  - Focus Pomodoro capped at `4/day` (`maxFocusClaimsPerDay = 4`) with `canClaim` gated at `>= 50%` elapsed; `End Early`/`Reset` separated from `Finish & Claim ☕`.
+  - `Playable Days` pace standardized to `2.67` min/s (`~6 min/day at 1×`, `1× / 2× / 3×` speed cycle); `Kape Break` grants 3 full cups (`+35` energy / `+6` joy) then light decaf (`+15` energy / `0` joy).
+  - Warmth bonuses added: `packBaonForHusband` `+₱50`, `serveFamilyDinner` `+₱65`, `waterPlant` `+₱25` (`6` energy).
+  - Starter storage synced directly to `pantry` (`tomato: 2` in `ref_fruit_crisper`, `sayote: 1` added to starter bayong) with `neatnessScore` base `50`, `-6` misplaced, `+10` paid bin, and `restockRewardEligible` bonus gating.
+  - `DecorShopSheet` tab shortened from `"Walls & Floors"` to `"Walls"`, owned furniture buys relabeled `Buy Extra (×N)`, and `Palengke` moved `eggs` to `Suki Pantry Racks` with tighter hitboxes, aisle waypoint deflection, parallax *banderitas*, and left-pane-scoped toasts.
+  - `SaveRepository` gained a `_saveChain` Future queue mutex, optional `clock`, and 4-key decode validation; `DaySummaryData` tracks real `xpEarnedToday` and fixes `"6:30 PM"` → `"5:00 PM"` across summary & settings dialogs.
+
+### Fixed
+- **Duplicate Docked Close (`×`) Buttons**: Eliminated stacked inner/outer close chrome across all 7 right-pane docked panels on desktop (`>= 840px`).
+- **Desktop Companion Above-the-Fold Layout**: Tightened vertical spacing so `Quick Shortcuts` fit without scrolling at `1280×800`.
+- **Save & Render Integrity**: Guarded `readDouble` against `NaN`/`Infinity`, skipped unknown room keys on decode, added complete `shouldRepaint` predicates across room, chore, and travel painters, removed `build()` side effects in `PhoneScreen`, grounded the *Palengke* exit arch with a vector house icon (no tofu glyph), and fixed `Glass Meal-Prep` dish counts.
 
 ---
 

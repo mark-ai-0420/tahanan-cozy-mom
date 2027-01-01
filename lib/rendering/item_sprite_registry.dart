@@ -112,36 +112,38 @@ class ItemSpriteRegistry extends ChangeNotifier {
   Future<void> ensurePreloaded() => _preloadFuture ??= _loadAll();
 
   Future<void> _loadAll() async {
-    const batchSize = 8;
-    var loadedSinceNotify = 0;
+    const batchSize = 10;
 
-    for (final id in allItemIds) {
-      if (_images.containsKey(id)) continue;
-      ui.Codec? codec;
-      try {
-        final data = await rootBundle.load('assets/images/items/$id.png');
-        final bytes = data.buffer.asUint8List(
-          data.offsetInBytes,
-          data.lengthInBytes,
-        );
-        codec = await ui.instantiateImageCodec(bytes);
-        final frame = await codec.getNextFrame();
-        _images[id] = frame.image;
-        loadedSinceNotify++;
-      } catch (_) {
-        // Silently fall back to vector painters in headless tests or if missing.
-      } finally {
-        codec?.dispose();
-      }
-
-      if (loadedSinceNotify >= batchSize) {
-        loadedSinceNotify = 0;
+    for (var i = 0; i < allItemIds.length; i += batchSize) {
+      final end = (i + batchSize < allItemIds.length)
+          ? i + batchSize
+          : allItemIds.length;
+      final batch = allItemIds.sublist(i, end);
+      final loaded = await Future.wait(batch.map(_loadOne));
+      if (loaded.any((ok) => ok)) {
         notifyListeners();
       }
     }
+  }
 
-    if (loadedSinceNotify > 0) {
-      notifyListeners();
+  Future<bool> _loadOne(String id) async {
+    if (_images.containsKey(id)) return false;
+    ui.Codec? codec;
+    try {
+      final data = await rootBundle.load('assets/images/items/$id.png');
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      _images[id] = frame.image;
+      return true;
+    } catch (_) {
+      // Silently fall back to vector painters in headless tests or if missing.
+      return false;
+    } finally {
+      codec?.dispose();
     }
   }
 }

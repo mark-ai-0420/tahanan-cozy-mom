@@ -10,8 +10,8 @@ class GameController extends ChangeNotifier {
   GameController({
     SaveRepository? repository,
     DateTime Function()? clock,
-  })  : _repository = repository ?? SaveRepository(),
-        _clock = clock ?? DateTime.now,
+  })  : _clock = clock ?? DateTime.now,
+        _repository = repository ?? SaveRepository(clock: clock ?? DateTime.now),
         _state = GameState.initial();
 
   final SaveRepository _repository;
@@ -38,6 +38,9 @@ class GameController extends ChangeNotifier {
     'balcony_herb_planter',
   };
 
+  static const int _maxMessages = 80;
+  static const int _maxMemories = 60;
+
   // --- Public Getters ---
 
   GameState get state => _state;
@@ -52,19 +55,29 @@ class GameController extends ChangeNotifier {
   String? get momSpeechBubble => _momSpeechBubble;
   (double, double)? get momTargetGrid => _momTargetGrid;
 
+  double get cookingSweetSpotBonus =>
+      AppliancesCatalog.cookingSweetSpotBonus(_state.ownedApplianceIds);
+  bool get canRequestBudgetToday => _state.phone.canRequestBudgetToday;
+  int get remainingPabiliToday => _state.phone.remainingPabiliToday;
+  bool get canMissYouToday => _state.phone.canMissYouToday;
+  int get remainingFocusClaimsToday => _state.remainingFocusClaimsToday;
+  bool get canClaimFocusToday => _state.canClaimFocusToday;
+  int get unpaidDueSoonTotal => _state.unpaidDueSoonTotal;
+  int get safeToSpendCash => _state.safeToSpendCash;
+
   void dismissAwaySummary() {
     if (_pendingAwaySummary == null) return;
     _pendingAwaySummary = null;
     notifyListeners();
   }
 
-  /// Husband daily schedule aligned with his 8:00 AM – 5:00 PM workday.
+  /// Husband daily schedule unified with [PhoneState.husbandAtWork] (485..1014).
   HusbandActivity get husbandActivity {
     final m = _state.minuteOfDay.clamp(0, 1439);
     if (m < 470) return HusbandActivity.morningHome;
-    if (m <= 484) return HusbandActivity.leavingForWork;
-    if (m <= 1014) return HusbandActivity.atWork;
-    if (m <= 1029) return HusbandActivity.returningHome;
+    if (m < 485) return HusbandActivity.leavingForWork;
+    if (m < 1015) return HusbandActivity.atWork;
+    if (m < 1030) return HusbandActivity.returningHome;
     return HusbandActivity.eveningHome;
   }
 
@@ -179,7 +192,7 @@ class GameController extends ChangeNotifier {
     }
     final ts = _repository.lastSaveTimestamp;
     if (ts == null) return 'Auto-save ready';
-    final diff = DateTime.now().difference(ts);
+    final diff = _clock().difference(ts);
     if (diff.inSeconds < 10) return 'Saved just now';
     if (diff.inMinutes < 1) return 'Saved ${diff.inSeconds}s ago';
     if (diff.inHours < 1) return 'Saved ${diff.inMinutes}m ago';
@@ -245,6 +258,7 @@ class GameController extends ChangeNotifier {
     _state = baseState.copyWith(
       settings: baseState.settings.copyWith(pacingMode: pacingMode),
       lastActiveEpochMs: now.millisecondsSinceEpoch,
+      checkInClockOffsetMinutes: 0,
     );
     _previewFurniture = null;
     _previewSurface = null;
@@ -269,6 +283,9 @@ class GameController extends ChangeNotifier {
   }
 
   Future<void> saveNow() async {
+    _state = _state.copyWith(
+      lastActiveEpochMs: _clock().millisecondsSinceEpoch,
+    );
     await _repository.save(_state);
     notifyListeners();
   }
@@ -296,6 +313,7 @@ class GameController extends ChangeNotifier {
     _state = _state.copyWith(
       settings: _state.settings.copyWith(pacingMode: mode),
       lastActiveEpochMs: now.millisecondsSinceEpoch,
+      checkInClockOffsetMinutes: 0,
     );
     if (mode == GamePacingMode.cozyCheckIn) {
       final nowMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
@@ -309,6 +327,37 @@ class GameController extends ChangeNotifier {
     _commit();
   }
 
+  /// Resets any Cozy Check-In period skip offset back to the real local clock.
+  void syncCheckInClockNow() {
+    final now = _clock();
+    final nowMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
+    _state = _state.copyWith(
+      minuteOfDay: nowMinute,
+      checkInClockOffsetMinutes: 0,
+      lastActiveEpochMs: now.millisecondsSinceEpoch,
+    );
+    _applyTimeOfDayTriggers(nowMinute);
+    _lastFeedbackMessage = 'Synced to your local clock ($timeOfDayLabel) 🕰️';
+    _commit(timestampOverride: now);
+  }
+
+  /// Cycles ambient weather (`sunny -> breezy -> rainy -> sunny`).
+  WeatherKind cycleWeather() {
+    final values = WeatherKind.values;
+    final next = values[(_state.weather.index + 1) % values.length];
+    _state = _state.copyWith(weather: next);
+    if (next == WeatherKind.rainy) {
+      final watered = _autoWaterBalconyPlantsForRain();
+      _lastFeedbackMessage = watered > 0
+          ? 'Gentle rain arrived! Balcony plants watered ($watered) 🌧️🌿'
+          : 'Cozy rainy weather outside 🌧️';
+    } else {
+      _lastFeedbackMessage = 'Weather shifted to ${next.label} ${next.emoji}';
+    }
+    _commit();
+    return next;
+  }
+
   /// Syncs the game to the real wall clock in Cozy Check-In mode and prepares
   /// a gentle welcome-back recap when returning after 30+ minutes or a new day.
   AwaySummaryData? applyRealTimeCheckIn({DateTime? nowOverride}) {
@@ -318,6 +367,7 @@ class GameController extends ChangeNotifier {
     if (lastEpoch <= 0) {
       _state = _state.copyWith(
         minuteOfDay: nowMinute,
+        checkInClockOffsetMinutes: 0,
         lastActiveEpochMs: now.millisecondsSinceEpoch,
       );
       _applyTimeOfDayTriggers(nowMinute);
@@ -326,29 +376,47 @@ class GameController extends ChangeNotifier {
 
     final energyBeforeAway = _state.momStats.energy;
     final lastActive = DateTime.fromMillisecondsSinceEpoch(lastEpoch);
-    final elapsedMins = now.difference(lastActive).inMinutes.clamp(0, 100000);
-    final daysPassed = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(lastActive.year, lastActive.month, lastActive.day))
-        .inDays
-        .clamp(0, 14);
+    final isBackwardJump = now.isBefore(lastActive);
+    final elapsedMins = isBackwardJump
+        ? 0
+        : now.difference(lastActive).inMinutes.clamp(0, 100000);
+    final daysPassed = isBackwardJump
+        ? 0
+        : DateTime(now.year, now.month, now.day)
+            .difference(
+              DateTime(lastActive.year, lastActive.month, lastActive.day),
+            )
+            .inDays
+            .clamp(0, 14);
 
     if (daysPassed > 0) {
       for (var i = 0; i < daysPassed; i++) {
         _rolloverDay();
       }
       // Keep the Welcome Back modal as center stage instead of Day Summary.
-      _state = _state.copyWith(showDaySummary: false);
+      _state = _state.copyWith(
+        showDaySummary: false,
+        checkInClockOffsetMinutes: 0,
+      );
     }
 
+    final targetMinute = daysPassed > 0 || elapsedMins >= 30 || isBackwardJump
+        ? nowMinute
+        : (nowMinute + _state.checkInClockOffsetMinutes).clamp(0, 1439);
+
     _state = _state.copyWith(
-      minuteOfDay: nowMinute,
+      minuteOfDay: targetMinute,
+      checkInClockOffsetMinutes:
+          daysPassed > 0 || elapsedMins >= 30 || isBackwardJump
+              ? 0
+              : _state.checkInClockOffsetMinutes,
       isPaused: false,
       lastActiveEpochMs: now.millisecondsSinceEpoch,
     );
-    final didTrigger = _applyTimeOfDayTriggers(nowMinute);
+    final didTrigger = _applyTimeOfDayTriggers(targetMinute);
 
     if (elapsedMins < 30 && daysPassed == 0) {
-      if (didTrigger) {
+      if (didTrigger || isBackwardJump) {
         _commit(timestampOverride: now);
       }
       return null;
@@ -377,28 +445,50 @@ class GameController extends ChangeNotifier {
       ),
     );
 
-    // Auto-clean 1 chore (sweep/tidy preferred) if away 60+ min with Robo-Walis or 180+ min.
+    // Scale auto-cleaned chores cleanly up to remaining sweep/tidy chores.
     var choresAutoCleaned = 0;
     final hasRoboWalis = AppliancesCatalog.hasAutoClean(
       _state.ownedApplianceIds,
     );
     if (elapsedMins >= 60 && (hasRoboWalis || elapsedMins >= 180)) {
-      if (_completeOneAutoCleanChore(byRoboWalis: hasRoboWalis)) {
-        choresAutoCleaned = 1;
+      final maxClean = hasRoboWalis
+          ? (elapsedMins ~/ 120).clamp(1, 3)
+          : (elapsedMins ~/ 180).clamp(1, 2);
+      for (var i = 0; i < maxClean; i++) {
+        if (_completeOneAutoCleanChore(byRoboWalis: hasRoboWalis)) {
+          choresAutoCleaned++;
+        } else {
+          break;
+        }
+      }
+      if (choresAutoCleaned > 0) {
         highlights.add(
           hasRoboWalis
-              ? 'Home tidy & Robo-Walis kept the floor sparkling'
-              : 'Home stayed tidy while you were away',
+              ? 'Robo-Walis tidied $choresAutoCleaned spot${choresAutoCleaned == 1 ? '' : 's'} while you were away'
+              : 'Home stayed tidy ($choresAutoCleaned chore${choresAutoCleaned == 1 ? '' : 's'} done)',
         );
       }
     }
 
-    // Harvest +1 fresh malunggay into pantry if away 120+ min.
+    // Only harvest +1 fresh malunggay into bayong if an herb plant is placed or owned.
     var herbsHarvested = 0;
-    if (elapsedMins >= 120) {
-      final updatedPantry = Map<String, int>.from(_state.pantry);
-      updatedPantry['malunggay'] = (updatedPantry['malunggay'] ?? 0) + 1;
-      _state = _state.copyWith(pantry: updatedPantry);
+    final hasHerbPlant = _state.placedFurniture
+            .any((f) => _herbBonusPlantItemIds.contains(f.itemId)) ||
+        _state.ownedFurnitureIds.any(_herbBonusPlantItemIds.contains);
+    if (elapsedMins >= 120 && hasHerbPlant) {
+      final updatedBag = Map<String, int>.from(_state.storage.unpackedBag);
+      updatedBag['malunggay'] = (updatedBag['malunggay'] ?? 0) + 1;
+      final baseStorage = _state.storage.copyWith(
+        unpackedBag: updatedBag,
+        restockRewardEligible: true,
+      );
+      final updatedStorage = baseStorage.copyWith(
+        neatnessScore: _computeNeatnessScore(baseStorage),
+      );
+      _state = _state.copyWith(
+        storage: updatedStorage,
+        pantry: _recomputePantryFromStorage(updatedStorage),
+      );
       herbsHarvested = 1;
       highlights.add('Fresh malunggay leaves sprouted (+1)');
     }
@@ -429,7 +519,7 @@ class GameController extends ChangeNotifier {
     return _pendingAwaySummary;
   }
 
-  /// Jumps forward to the next Cozy Check-In milestone, or rolls the day after 8:00 PM.
+  /// Jumps forward to the next Cozy Check-In milestone, or opens Day Summary after 8:00 PM.
   void advanceCheckInPeriod() {
     final m = _state.minuteOfDay;
     int nextMinute;
@@ -445,15 +535,34 @@ class GameController extends ChangeNotifier {
       endDayEarly();
       return;
     }
-    _state = _state.copyWith(minuteOfDay: nextMinute);
+    final now = _clock();
+    final nowMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
+    _state = _state.copyWith(
+      minuteOfDay: nextMinute,
+      checkInClockOffsetMinutes: (nextMinute - nowMinute).clamp(-1439, 1439),
+    );
     _applyTimeOfDayTriggers(nextMinute);
     _lastFeedbackMessage = 'Skipped ahead to $timeOfDayLabel ✨';
-    _commit();
+    _commit(timestampOverride: now);
   }
 
   /// Grants cozy rewards when completing a MacBook/desktop companion focus timer.
-  void completeFocusSession({required int minutes}) {
+  /// Enforces a 4/day soft cap and >=50% elapsed time when [elapsedSeconds] is supplied.
+  bool completeFocusSession({required int minutes, int? elapsedSeconds}) {
+    if (!_state.canClaimFocusToday) {
+      _lastFeedbackMessage =
+          'Daily focus rewards claimed (${GameState.maxFocusClaimsPerDay}/${GameState.maxFocusClaimsPerDay} today)! Rest well ☕';
+      notifyListeners();
+      return false;
+    }
     final safeMins = minutes.clamp(1, 180);
+    if (elapsedSeconds != null && elapsedSeconds < safeMins * 30) {
+      _lastFeedbackMessage =
+          'Keep focusing a little longer — claim unlocks at 50% time! ⏱️';
+      notifyListeners();
+      return false;
+    }
+
     final xp = (safeMins * 2).clamp(15, 90);
     final cash = (safeMins * 6).clamp(50, 300);
     final mom = _state.momStats;
@@ -462,6 +571,7 @@ class GameController extends ChangeNotifier {
         energy: (mom.energy + 20.0).clamp(0.0, mom.maxEnergy),
       ),
       focusSessionsCompleted: _state.focusSessionsCompleted + 1,
+      focusClaimsToday: _state.focusClaimsToday + 1,
     );
     _earnCash(
       cash,
@@ -471,6 +581,7 @@ class GameController extends ChangeNotifier {
     _grantXp(xp);
     _lastFeedbackMessage = 'Cozy focus complete! +₱$cash & +$xp XP ☕✨';
     _commit();
+    return true;
   }
 
   // --- Time & Simulation Tick ---
@@ -504,13 +615,38 @@ class GameController extends ChangeNotifier {
 
     if (isCozyCheckInMode) {
       final now = _clock();
-      final nowMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
-      if (nowMinute != _state.minuteOfDay) {
+      final lastEpoch = _state.lastActiveEpochMs;
+      if (lastEpoch > 0) {
+        final lastActive = DateTime.fromMillisecondsSinceEpoch(lastEpoch);
+        final calendarChanged = now.isAfter(lastActive) &&
+            (now.day != lastActive.day ||
+                now.month != lastActive.month ||
+                now.year != lastActive.year);
+        if (calendarChanged) {
+          _rolloverDay();
+          final nowMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
+          _state = _state.copyWith(
+            showDaySummary: false,
+            minuteOfDay: nowMinute,
+            checkInClockOffsetMinutes: 0,
+            lastActiveEpochMs: now.millisecondsSinceEpoch,
+          );
+          _applyTimeOfDayTriggers(nowMinute);
+          notifyListeners();
+          unawaited(_repository.save(_state));
+          return;
+        }
+      }
+
+      final baseMinute = (now.hour * 60 + now.minute).clamp(0, 1439);
+      final targetMinute =
+          (baseMinute + _state.checkInClockOffsetMinutes).clamp(0, 1439);
+      if (targetMinute != _state.minuteOfDay) {
         _state = _state.copyWith(
-          minuteOfDay: nowMinute,
+          minuteOfDay: targetMinute,
           lastActiveEpochMs: now.millisecondsSinceEpoch,
         );
-        final didTrigger = _applyTimeOfDayTriggers(nowMinute);
+        final didTrigger = _applyTimeOfDayTriggers(targetMinute);
         changed = true;
         persist = didTrigger || true;
       }
@@ -523,8 +659,8 @@ class GameController extends ChangeNotifier {
       return;
     }
 
-    // Cozy pace: 1 real second = 2 in-game minutes at 1x speed.
-    _minuteFraction += scaledDt * 2.0;
+    // Playable Days pace: ~6.0 real minutes per 7 AM–11 PM day (960 mins / 2.67 ≈ 360s).
+    _minuteFraction += scaledDt * 2.67;
 
     if (_minuteFraction >= 1.0) {
       final minsToAdd = _minuteFraction.floor();
@@ -532,12 +668,13 @@ class GameController extends ChangeNotifier {
       final prevMinute = _state.minuteOfDay;
       final nextMinute = prevMinute + minsToAdd;
 
-      // Very gentle drift (zero fail state — always clamped >= 15).
+      // Very gentle drift (zero fail state — always cozy).
       final hoursPassed = minsToAdd / 60.0;
       final t = _state.toddler;
       _state = _state.copyWith(
         toddler: t.copyWith(
           tummy: (t.tummy - hoursPassed * 2.2).clamp(15.0, 100.0),
+          nutrition: (t.nutrition - hoursPassed * 0.8).clamp(30.0, 100.0),
           freshness: (t.freshness - hoursPassed * 1.6).clamp(15.0, 100.0),
           joy: t.isNapping
               ? (t.joy + hoursPassed * 1.5).clamp(15.0, 100.0)
@@ -546,8 +683,8 @@ class GameController extends ChangeNotifier {
       );
 
       if (nextMinute >= 1380) {
-        // 11:00 PM bedtime rolls into Day Summary cleanly.
-        _rolloverDay();
+        // 11:00 PM bedtime opens Day Summary while staying on Day N night.
+        _prepareDaySummary();
         _state = _state.copyWith(
           lastActiveEpochMs: _clock().millisecondsSinceEpoch,
         );
@@ -595,14 +732,17 @@ class GameController extends ChangeNotifier {
     _commit();
   }
 
+  /// Opens the Day Summary journal at night (10:00 PM) without jumping the day yet.
   void endDayEarly() {
-    _rolloverDay();
+    _prepareDaySummary();
     _commit();
   }
 
+  /// Closes the Day Summary journal and advances into the fresh next morning.
   void dismissDaySummary() {
     if (!_state.showDaySummary) return;
-    _state = _state.copyWith(showDaySummary: false, isPaused: false);
+    _state = _state.copyWith(showDaySummary: false);
+    _advanceToNextDay();
     _commit();
   }
 
@@ -622,6 +762,7 @@ class GameController extends ChangeNotifier {
       toddlerName: _state.toddler.name,
       day: _state.day,
       minuteOfDay: _state.minuteOfDay,
+      nextAnniversaryDay: _state.phone.nextAnniversaryDay,
     );
     _state = _state.copyWith(
       day1CallTriggered: _state.day == 1 ? true : _state.day1CallTriggered,
@@ -667,26 +808,81 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool buyFurniture(String itemId) {
+  bool buyFurniture(String itemId, {int? preferredGx, int? preferredGy}) {
     final item = FurnitureCatalog.byId(itemId);
     if (item == null) return false;
+    if (_state.momStats.level < item.unlockLevel) {
+      _lastFeedbackMessage =
+          'Unlocks at Mom Lv.${item.unlockLevel} for ${item.name}! ✨';
+      notifyListeners();
+      return false;
+    }
     if (_state.finance.cash < item.price) {
       _lastFeedbackMessage = 'Need ₱${item.price} for ${item.name}.';
       notifyListeners();
       return false;
     }
 
-    final targetRoom =
-        unlockedRooms.contains(item.room) && item.fitsInRoom(_state.activeRoom)
-            ? _state.activeRoom
-            : (unlockedRooms.contains(item.room)
-                ? item.room
-                : _state.activeRoom);
-    final spot = _findOpenCell(
-      targetRoom,
-      width: item.width,
-      height: item.height,
-    );
+    final owned = _state.ownedFurnitureIds.contains(item.id)
+        ? _state.ownedFurnitureIds
+        : [..._state.ownedFurnitureIds, item.id];
+
+    // If the item's home room is still locked and it doesn't fit the active room,
+    // purchase straight into Inventory (unplaced).
+    if (!item.fitsInRoom(_state.activeRoom) &&
+        !unlockedRooms.contains(item.room)) {
+      _spendCash(item.price, title: 'Bought ${item.name}', category: 'Decor');
+      _state = _state.copyWith(ownedFurnitureIds: owned);
+      _grantXp(15);
+      _advanceQuest('decor', 1);
+      _previewFurniture = null;
+      _lastFeedbackMessage =
+          'Bought ${item.name} — saved in Inventory for ${item.room.label}! 🧺';
+      _commit();
+      return true;
+    }
+
+    final targetRoom = item.fitsInRoom(_state.activeRoom)
+        ? _state.activeRoom
+        : item.room;
+
+    (int, int)? spot;
+    if (preferredGx != null &&
+        preferredGy != null &&
+        preferredGx >= 0 &&
+        preferredGy >= 0 &&
+        preferredGx + item.width <= 6 &&
+        preferredGy + item.height <= 6 &&
+        !_hasCollision(
+          targetRoom,
+          preferredGx,
+          preferredGy,
+          item.width,
+          item.height,
+          itemId: item.id,
+        )) {
+      spot = (preferredGx, preferredGy);
+    } else {
+      spot = _findOpenCell(
+        targetRoom,
+        width: item.width,
+        height: item.height,
+        itemId: item.id,
+      );
+    }
+
+    _spendCash(item.price, title: 'Bought ${item.name}', category: 'Decor');
+    if (spot == null) {
+      _state = _state.copyWith(ownedFurnitureIds: owned);
+      _grantXp(15);
+      _advanceQuest('decor', 1);
+      _previewFurniture = null;
+      _lastFeedbackMessage =
+          'Bought ${item.name} — ${targetRoom.label} is full, saved in Inventory! 🧺';
+      _commit();
+      return true;
+    }
+
     final instance = PlacedFurniture(
       instanceId: _nextId('furn'),
       itemId: item.id,
@@ -695,11 +891,6 @@ class GameController extends ChangeNotifier {
       gridY: spot.$2,
     );
 
-    final owned = _state.ownedFurnitureIds.contains(item.id)
-        ? _state.ownedFurnitureIds
-        : [..._state.ownedFurnitureIds, item.id];
-
-    _spendCash(item.price, title: 'Bought ${item.name}', category: 'Decor');
     _state = _state.copyWith(
       ownedFurnitureIds: owned,
       placedFurniture: [..._state.placedFurniture, instance],
@@ -720,9 +911,22 @@ class GameController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    if (_state.finance.cash < appliance.price) {
+    if (_state.momStats.level < appliance.unlockLevel) {
       _lastFeedbackMessage =
-          'Need ₱${appliance.price} for ${appliance.name}.';
+          'Unlocks at Mom Lv.${appliance.unlockLevel} for ${appliance.name}! ✨';
+      notifyListeners();
+      return false;
+    }
+    final credit = AppliancesCatalog.tradeInCredit(
+      applianceId,
+      _state.ownedApplianceIds,
+    );
+    final priceToPay = AppliancesCatalog.effectivePrice(
+      applianceId,
+      _state.ownedApplianceIds,
+    );
+    if (_state.finance.cash < priceToPay) {
+      _lastFeedbackMessage = 'Need ₱$priceToPay for ${appliance.name}.';
       notifyListeners();
       return false;
     }
@@ -732,7 +936,7 @@ class GameController extends ChangeNotifier {
         : RoomId.living;
 
     // Place cozy laptop right on the living room desk if present.
-    (int, int) spot;
+    (int, int)? spot;
     if (appliance.unlocksLaptop) {
       final desk = _state.placedFurniture.where(
         (f) => f.itemId == 'cozy_desk' && f.room == RoomId.living,
@@ -740,10 +944,39 @@ class GameController extends ChangeNotifier {
       if (desk.isNotEmpty) {
         spot = (desk.first.gridX, desk.first.gridY);
       } else {
-        spot = _findOpenCell(targetRoom);
+        spot = _findOpenCell(
+          targetRoom,
+          itemId: appliance.id,
+          isAppliance: true,
+        );
       }
     } else {
-      spot = _findOpenCell(targetRoom);
+      spot = _findOpenCell(
+        targetRoom,
+        itemId: appliance.id,
+        isAppliance: true,
+      );
+    }
+
+    _spendCash(
+      priceToPay,
+      title: credit > 0
+          ? 'Bought ${appliance.name} (₱$credit trade-in)'
+          : 'Bought ${appliance.name}',
+      category: 'Appliances',
+    );
+    final nextOwned = [..._state.ownedApplianceIds, appliance.id];
+    if (spot == null) {
+      _state = _state.copyWith(ownedApplianceIds: nextOwned);
+      _grantXp(30);
+      _advanceQuest('decor', 1);
+      _lastFeedbackMessage = appliance.unlocksLaptop
+          ? '${appliance.name} unlocked! Laptop hub open (saved in Inventory) 💻'
+          : credit > 0
+              ? 'Bought ${appliance.name} (saved ₱$credit trade-in)! Stored in Inventory.'
+              : 'Bought ${appliance.name}! Stored in Inventory for ${targetRoom.label}.';
+      _commit();
+      return true;
     }
 
     final placed = PlacedFurniture(
@@ -755,20 +988,17 @@ class GameController extends ChangeNotifier {
       isAppliance: true,
     );
 
-    _spendCash(
-      appliance.price,
-      title: 'Bought ${appliance.name}',
-      category: 'Appliances',
-    );
     _state = _state.copyWith(
-      ownedApplianceIds: [..._state.ownedApplianceIds, appliance.id],
+      ownedApplianceIds: nextOwned,
       placedFurniture: [..._state.placedFurniture, placed],
     );
     _grantXp(30);
     _advanceQuest('decor', 1);
     _lastFeedbackMessage = appliance.unlocksLaptop
         ? '${appliance.name} unlocked! Laptop hub is now open! 💻'
-        : '${appliance.name} added to ${targetRoom.label}!';
+        : credit > 0
+            ? '${appliance.name} added! Saved ₱$credit with trade-in! ✨'
+            : '${appliance.name} added to ${targetRoom.label}!';
     _commit();
     return true;
   }
@@ -778,6 +1008,12 @@ class GameController extends ChangeNotifier {
     if (style == null) return false;
     if (_state.ownedSurfaceIds.contains(styleId)) {
       return applySurface(_state.activeRoom, styleId);
+    }
+    if (_state.momStats.level < style.unlockLevel) {
+      _lastFeedbackMessage =
+          'Unlocks at Mom Lv.${style.unlockLevel} for ${style.name}! ✨';
+      notifyListeners();
+      return false;
     }
     if (_state.finance.cash < style.price) {
       _lastFeedbackMessage = 'Need ₱${style.price} for ${style.name}.';
@@ -838,6 +1074,8 @@ class GameController extends ChangeNotifier {
       effW,
       effH,
       ignoreInstanceId: instanceId,
+      itemId: target.itemId,
+      isAppliance: target.isAppliance,
     );
     if (overlaps) {
       _lastFeedbackMessage = 'That tile already has something cozy there.';
@@ -852,18 +1090,48 @@ class GameController extends ChangeNotifier {
     return true;
   }
 
-  void rotateFurniture(String instanceId) {
+  /// Rotates a placed item 90° if the rotated footprint fits inside the 6×6 grid
+  /// without colliding with non-rug obstacles.
+  bool rotateFurniture(String instanceId) {
     final idx = _state.placedFurniture.indexWhere(
       (f) => f.instanceId == instanceId,
     );
-    if (idx < 0) return;
+    if (idx < 0) return false;
+    final current = _state.placedFurniture[idx];
+    final nextRot = (current.rotationQuarterTurns + 1) % 4;
+    final item =
+        current.isAppliance ? null : FurnitureCatalog.byId(current.itemId);
+    final w = item?.width ?? 1;
+    final h = item?.height ?? 1;
+    final effW = nextRot % 2 == 0 ? w : h;
+    final effH = nextRot % 2 == 0 ? h : w;
+
+    if (current.gridX + effW > 6 || current.gridY + effH > 6) {
+      _lastFeedbackMessage =
+          'No room to rotate here — nudge it away from the wall!';
+      notifyListeners();
+      return false;
+    }
+    if (_hasCollision(
+      current.room,
+      current.gridX,
+      current.gridY,
+      effW,
+      effH,
+      ignoreInstanceId: instanceId,
+      itemId: current.itemId,
+      isAppliance: current.isAppliance,
+    )) {
+      _lastFeedbackMessage = 'Cannot rotate — another item is in the way!';
+      notifyListeners();
+      return false;
+    }
+
     final updated = List<PlacedFurniture>.from(_state.placedFurniture);
-    final current = updated[idx];
-    updated[idx] = current.copyWith(
-      rotationQuarterTurns: (current.rotationQuarterTurns + 1) % 4,
-    );
+    updated[idx] = current.copyWith(rotationQuarterTurns: nextRot);
     _state = _state.copyWith(placedFurniture: updated);
     _commit();
+    return true;
   }
 
   bool storeFurniture(String instanceId) {
@@ -871,10 +1139,132 @@ class GameController extends ChangeNotifier {
       (f) => f.instanceId == instanceId,
     );
     if (idx < 0) return false;
-    final updated = List<PlacedFurniture>.from(_state.placedFurniture)
-      ..removeAt(idx);
+    final target = _state.placedFurniture[idx];
+    final isSupportSurface = _supportSurfaceIds.contains(target.itemId);
+    var storedWithLaptop = false;
+    var storedWithLamp = false;
+
+    final updated = <PlacedFurniture>[];
+    for (final f in _state.placedFurniture) {
+      if (f.instanceId == instanceId) continue;
+      if (isSupportSurface &&
+          f.room == target.room &&
+          f.gridX == target.gridX &&
+          f.gridY == target.gridY) {
+        if (target.itemId == 'cozy_desk' && f.itemId == 'cozy_laptop') {
+          storedWithLaptop = true;
+          continue;
+        }
+        if (_tabletopLampIds.contains(f.itemId)) {
+          storedWithLamp = true;
+          continue;
+        }
+      }
+      updated.add(f);
+    }
+
     _state = _state.copyWith(placedFurniture: updated);
-    _lastFeedbackMessage = 'Stored neatly in inventory.';
+    if (storedWithLaptop && storedWithLamp) {
+      _lastFeedbackMessage =
+          'Stored desk, Cozy Laptop, and lamp neatly in inventory.';
+    } else if (storedWithLaptop) {
+      _lastFeedbackMessage = 'Stored desk and Cozy Laptop neatly in inventory.';
+    } else if (storedWithLamp) {
+      _lastFeedbackMessage =
+          'Stored surface and tabletop lamp neatly in inventory.';
+    } else {
+      _lastFeedbackMessage = 'Stored neatly in inventory.';
+    }
+    _commit();
+    return true;
+  }
+
+  /// Moves a placed furniture item or appliance directly into another unlocked room.
+  bool moveFurnitureToRoom(String instanceId, RoomId targetRoom) {
+    final idx = _state.placedFurniture.indexWhere(
+      (f) => f.instanceId == instanceId,
+    );
+    if (idx < 0) return false;
+    if (!unlockedRooms.contains(targetRoom)) {
+      _lastFeedbackMessage =
+          'Upgrade to ${targetRoom.requiredTier.label} to unlock ${targetRoom.label}.';
+      notifyListeners();
+      return false;
+    }
+    final target = _state.placedFurniture[idx];
+    if (target.room == targetRoom) return false;
+
+    final item =
+        target.isAppliance ? null : FurnitureCatalog.byId(target.itemId);
+    if (item != null && !item.fitsInRoom(targetRoom)) {
+      _lastFeedbackMessage =
+          '${item.name} belongs in another room.';
+      notifyListeners();
+      return false;
+    }
+
+    final w = item?.width ?? 1;
+    final h = item?.height ?? 1;
+    final effW = target.rotationQuarterTurns % 2 == 0 ? w : h;
+    final effH = target.rotationQuarterTurns % 2 == 0 ? h : w;
+
+    (int, int)? spot;
+    if (target.itemId == 'cozy_laptop') {
+      final desks = _state.placedFurniture.where(
+        (f) => f.itemId == 'cozy_desk' && f.room == targetRoom,
+      );
+      if (desks.isNotEmpty) {
+        spot = (desks.first.gridX, desks.first.gridY);
+      }
+    } else if (_tabletopLampIds.contains(target.itemId)) {
+      spot = _findOpenSurfaceCell(
+        targetRoom,
+        width: effW,
+        height: effH,
+        itemId: target.itemId,
+        ignoreInstanceId: instanceId,
+        isAppliance: target.isAppliance,
+      );
+    }
+    spot ??= _findOpenCell(
+      targetRoom,
+      width: effW,
+      height: effH,
+      itemId: target.itemId,
+      isAppliance: target.isAppliance,
+    );
+    if (spot == null) {
+      _lastFeedbackMessage =
+          'Room is full! Store an item or try another room.';
+      notifyListeners();
+      return false;
+    }
+
+    final updated = List<PlacedFurniture>.from(_state.placedFurniture);
+    updated[idx] = target.copyWith(
+      room: targetRoom,
+      gridX: spot.$1,
+      gridY: spot.$2,
+    );
+    if (_supportSurfaceIds.contains(target.itemId)) {
+      for (var i = 0; i < updated.length; i++) {
+        final f = updated[i];
+        final isRider = (target.itemId == 'cozy_desk' && f.itemId == 'cozy_laptop') ||
+            _tabletopLampIds.contains(f.itemId);
+        if (isRider &&
+            f.room == target.room &&
+            f.gridX == target.gridX &&
+            f.gridY == target.gridY) {
+          updated[i] = f.copyWith(
+            room: targetRoom,
+            gridX: spot.$1,
+            gridY: spot.$2,
+          );
+        }
+      }
+    }
+    _state = _state.copyWith(placedFurniture: updated);
+    _lastFeedbackMessage = 'Moved to ${targetRoom.label}! ✨';
     _commit();
     return true;
   }
@@ -936,17 +1326,65 @@ class GameController extends ChangeNotifier {
 
     final width = resolvedIsAppliance ? 1 : furniture!.width;
     final height = resolvedIsAppliance ? 1 : furniture!.height;
-    final hasValidCoords = gx != null &&
-        gy != null &&
-        gx >= 0 &&
-        gx <= 5 &&
-        gy >= 0 &&
-        gy <= 5 &&
-        gx + width <= 6 &&
-        gy + height <= 6;
-    final spot = hasValidCoords
-        ? (gx, gy)
-        : _findOpenCell(resolvedRoom, width: width, height: height);
+
+    (int, int)? spot;
+    if (gx != null && gy != null) {
+      final inBounds = gx >= 0 &&
+          gx <= 5 &&
+          gy >= 0 &&
+          gy <= 5 &&
+          gx + width <= 6 &&
+          gy + height <= 6;
+      if (!inBounds) {
+        _lastFeedbackMessage = 'Keep furniture inside the cozy 6×6 room.';
+        notifyListeners();
+        return null;
+      }
+      if (_hasCollision(
+        resolvedRoom,
+        gx,
+        gy,
+        width,
+        height,
+        itemId: itemId,
+        isAppliance: resolvedIsAppliance,
+      )) {
+        _lastFeedbackMessage = 'That tile already has something cozy there.';
+        notifyListeners();
+        return null;
+      }
+      spot = (gx, gy);
+    } else {
+      if (itemId == 'cozy_laptop') {
+        final desks = _state.placedFurniture.where(
+          (f) => f.itemId == 'cozy_desk' && f.room == resolvedRoom,
+        );
+        if (desks.isNotEmpty) {
+          spot = (desks.first.gridX, desks.first.gridY);
+        }
+      } else if (_tabletopLampIds.contains(itemId)) {
+        spot = _findOpenSurfaceCell(
+          resolvedRoom,
+          width: width,
+          height: height,
+          itemId: itemId,
+          isAppliance: resolvedIsAppliance,
+        );
+      }
+      spot ??= _findOpenCell(
+        resolvedRoom,
+        width: width,
+        height: height,
+        itemId: itemId,
+        isAppliance: resolvedIsAppliance,
+      );
+      if (spot == null) {
+        _lastFeedbackMessage =
+            'Room is full! Store an item or try another room.';
+        notifyListeners();
+        return null;
+      }
+    }
 
     final instance = PlacedFurniture(
       instanceId: _nextId(resolvedIsAppliance ? 'app' : 'furn'),
@@ -970,6 +1408,12 @@ class GameController extends ChangeNotifier {
     final nextTier = _state.houseTier.nextTier;
     if (nextTier == null) {
       _lastFeedbackMessage = 'Tahanan is already fully expanded! 🏡';
+      notifyListeners();
+      return false;
+    }
+    if (_state.momStats.level < nextTier.requiredLevel) {
+      _lastFeedbackMessage =
+          'Reach Mom Lv.${nextTier.requiredLevel} to unlock ${nextTier.label}! 🏡';
       notifyListeners();
       return false;
     }
@@ -1030,7 +1474,7 @@ class GameController extends ChangeNotifier {
       houseTier: nextTier,
       chores: [..._state.chores, ...addedChores],
       phone: _state.phone.copyWith(
-        memories: [..._state.phone.memories, memory],
+        memories: _appendMemory(_state.phone.memories, memory),
       ),
     );
     _grantXp(60);
@@ -1043,17 +1487,24 @@ class GameController extends ChangeNotifier {
 
   void takeKapeBreak() {
     final mom = _state.momStats;
-    final restored = (mom.energy + 35.0).clamp(0.0, mom.maxEnergy);
+    final isFullCup = mom.kapeBreaksToday < 3;
+    final energyGain = isFullCup ? 35.0 : 15.0;
+    final joyGain = isFullCup ? 6.0 : 0.0;
+    final restored = (mom.energy + energyGain).clamp(0.0, mom.maxEnergy);
     _state = _state.copyWith(
       momStats: mom.copyWith(
         energy: restored,
         kapeBreaksToday: mom.kapeBreaksToday + 1,
       ),
-      toddler: _state.toddler.copyWith(
-        joy: (_state.toddler.joy + 6.0).clamp(0.0, 100.0),
-      ),
+      toddler: joyGain > 0
+          ? _state.toddler.copyWith(
+              joy: (_state.toddler.joy + joyGain).clamp(0.0, 100.0),
+            )
+          : _state.toddler,
     );
-    _lastFeedbackMessage = 'Warm kape break! +35 Energy ☕';
+    _lastFeedbackMessage = isFullCup
+        ? 'Warm kape break! +35 Energy ☕'
+        : 'Light decaf kape! +15 Energy ☕';
     _commit();
   }
 
@@ -1061,11 +1512,29 @@ class GameController extends ChangeNotifier {
     final recipe = RecipesCatalog.byId(recipeId);
     if (recipe == null) return null;
 
+    if (_state.momStats.level < recipe.unlockLevel) {
+      _lastFeedbackMessage =
+          'Unlocks at Mom Lv.${recipe.unlockLevel} for ${recipe.name}! 🍲';
+      notifyListeners();
+      return null;
+    }
+
     if (recipe.requiredApplianceId != null &&
         !_state.ownedApplianceIds.contains(recipe.requiredApplianceId)) {
       final appName = AppliancesCatalog.byId(recipe.requiredApplianceId!)?.name ??
           recipe.requiredApplianceId!;
       _lastFeedbackMessage = 'Needs $appName to prepare ${recipe.name}.';
+      notifyListeners();
+      return null;
+    }
+
+    final energyDiscount = AppliancesCatalog.totalCookingEnergyDiscount(
+      _state.ownedApplianceIds,
+    );
+    final effectiveCost =
+        (recipe.energyCost * (1.0 - energyDiscount)).clamp(2.0, 40.0);
+    if (_state.momStats.energy < effectiveCost) {
+      _lastFeedbackMessage = 'Need a quick kape break before cooking! ☕';
       notifyListeners();
       return null;
     }
@@ -1080,33 +1549,13 @@ class GameController extends ChangeNotifier {
       }
     }
 
-    final updatedPantry = Map<String, int>.from(_state.pantry);
-    recipe.ingredients.forEach((itemId, qty) {
-      final left = (updatedPantry[itemId] ?? 0) - qty;
-      if (left <= 0) {
-        updatedPantry.remove(itemId);
-      } else {
-        updatedPantry[itemId] = left;
-      }
-    });
-
-    final energyDiscount = AppliancesCatalog.totalCookingEnergyDiscount(
-      _state.ownedApplianceIds,
+    final updatedStorage = _deductIngredientsFifo(
+      _state.storage,
+      recipe.ingredients,
     );
-    final effectiveCost =
-        (recipe.energyCost * (1.0 - energyDiscount)).clamp(2.0, 40.0);
+    final updatedPantry = _recomputePantryFromStorage(updatedStorage);
 
-    final qualityBonus = AppliancesCatalog.totalCookingQualityBonus(
-      _state.ownedApplianceIds,
-    );
-    var resolvedQuality = quality;
-    if (qualityBonus >= 0.25 && resolvedQuality == MealQuality.warm) {
-      resolvedQuality = MealQuality.delicious;
-    } else if (qualityBonus >= 0.40 &&
-        resolvedQuality == MealQuality.delicious) {
-      resolvedQuality = MealQuality.masterpiece;
-    }
-
+    final resolvedQuality = quality;
     final nutrition =
         (recipe.nutritionScore * resolvedQuality.nutritionMultiplier)
             .round()
@@ -1127,10 +1576,11 @@ class GameController extends ChangeNotifier {
       isDateSpecial: recipe.isDateSpecial,
     );
 
-    final nextEnergy =
-        (_state.momStats.energy - effectiveCost).clamp(0.0, _state.momStats.maxEnergy);
+    final nextEnergy = (_state.momStats.energy - effectiveCost)
+        .clamp(0.0, _state.momStats.maxEnergy);
 
     _state = _state.copyWith(
+      storage: updatedStorage,
       pantry: updatedPantry,
       cookedDishes: [..._state.cookedDishes, dish],
       momStats: _state.momStats.copyWith(energy: nextEnergy),
@@ -1144,6 +1594,23 @@ class GameController extends ChangeNotifier {
         : 'Cooked ${dish.name} (${resolvedQuality.label})! 🍲';
     _commit();
     return dish;
+  }
+
+  /// Mom enjoys 1 serving of a home-cooked dish (+25 Energy, +10 XP).
+  bool eatDishAsMom(String dishId) {
+    final dish = _consumeServing(dishId);
+    if (dish == null) return false;
+    final mom = _state.momStats;
+    _state = _state.copyWith(
+      momStats: mom.copyWith(
+        energy: (mom.energy + 25.0).clamp(0.0, mom.maxEnergy),
+      ),
+    );
+    _grantXp(10);
+    _lastFeedbackMessage =
+        'Yum! Enjoyed ${dish.name} (+25 Energy, +10 XP) 🍽️';
+    _commit();
+    return true;
   }
 
   bool serveDishToToddler(String dishId) {
@@ -1163,7 +1630,10 @@ class GameController extends ChangeNotifier {
       veggiesEatenToday: t.veggiesEatenToday + (dish.hasVeggies ? 1 : 0),
       totalMealsEaten: t.totalMealsEaten + 1,
       totalVeggiesEaten: t.totalVeggiesEaten + (dish.hasVeggies ? 1 : 0),
-      moodBubble: dish.toddlerFavorite ? 'Yum! Love it! 🥰' : 'More please! 😋',
+      moodBubble: DialogueCatalog.toddlerBubbleVariant(
+        kind: dish.toddlerFavorite ? 'fav_meal' : 'meal',
+        seed: t.totalMealsEaten + _state.day,
+      ),
     );
 
     _state = _state.copyWith(toddler: updatedToddler);
@@ -1187,24 +1657,31 @@ class GameController extends ChangeNotifier {
       id: _nextId('msg_baon'),
       senderName: _state.phone.husbandName,
       senderRole: 'husband',
-      text:
-          'Salamat sa ${dish.name} baon, mahal! Best lunch in the office — extra love for you today! 💛',
+      text: DialogueCatalog.baonReplyVariant(
+        dishName: dish.name,
+        seed: _state.day + _state.phone.messages.length,
+      ),
       day: _state.day,
       minuteOfDay: _state.minuteOfDay,
     );
 
     _addLove(loveGain);
+    _earnCash(
+      50,
+      title: 'Baon warmth bonus (${dish.name})',
+      category: 'Bonus',
+    );
     _state = _state.copyWith(
       phone: _state.phone.copyWith(
         baonPackedToday: true,
         baonQuality: dish.quality,
-        messages: [..._state.phone.messages, msg],
+        messages: _appendMessage(_state.phone.messages, msg),
       ),
     );
     _grantXp(22);
     _advanceQuest('baon', 1);
     _lastFeedbackMessage =
-        'Packed ${dish.name} baon for ${_state.phone.husbandName}! +${loveGain.round()} Love';
+        'Packed ${dish.name} baon for ${_state.phone.husbandName}! +${loveGain.round()} Love & +₱50';
     _commit();
     return true;
   }
@@ -1217,6 +1694,11 @@ class GameController extends ChangeNotifier {
     final loveGain =
         dish.quality.loveBonus + (dish.husbandFavorite ? 8.0 : 4.0);
     _addLove(loveGain);
+    _earnCash(
+      65,
+      title: 'Family dinner warmth bonus (${dish.name})',
+      category: 'Bonus',
+    );
     _state = _state.copyWith(
       toddler: t.copyWith(
         isNapping: false,
@@ -1239,7 +1721,8 @@ class GameController extends ChangeNotifier {
     _advanceQuest('toddler_feed', 1);
     if (dish.hasVeggies) _advanceQuest('veggie', 1);
     _checkToddlerMilestones();
-    _lastFeedbackMessage = 'Warm family dinner together! +${loveGain.round()} Love 🍽️';
+    _lastFeedbackMessage =
+        'Warm family dinner together! +${loveGain.round()} Love & +₱65 🍽️';
     _commit();
     return true;
   }
@@ -1254,7 +1737,10 @@ class GameController extends ChangeNotifier {
         joy: (t.joy + 22.0).clamp(0.0, 100.0),
         freshness: (t.freshness - 5.0).clamp(15.0, 100.0),
         totalPlayCount: t.totalPlayCount + 1,
-        moodBubble: 'Giggle time! 🧸',
+        moodBubble: DialogueCatalog.toddlerBubbleVariant(
+          kind: 'play',
+          seed: t.totalPlayCount + _state.day,
+        ),
       ),
       momStats: _state.momStats.copyWith(
         energy: (_state.momStats.energy - 6.0)
@@ -1276,7 +1762,10 @@ class GameController extends ChangeNotifier {
         freshness: (t.freshness + 38.0).clamp(0.0, 100.0),
         joy: (t.joy + 10.0).clamp(0.0, 100.0),
         totalBathCount: t.totalBathCount + 1,
-        moodBubble: 'Squeaky clean! 🫧',
+        moodBubble: DialogueCatalog.toddlerBubbleVariant(
+          kind: 'bath',
+          seed: t.totalBathCount + _state.day,
+        ),
       ),
       momStats: _state.momStats.copyWith(
         energy: (_state.momStats.energy - 6.0)
@@ -1330,16 +1819,39 @@ class GameController extends ChangeNotifier {
     final updatedChores = List<ActiveChore>.from(_state.chores);
     updatedChores[idx] = chore.copyWith(isCompleted: true, progress: 1.0);
 
-    var updatedPantry = _state.pantry;
+    var updatedStorage = _state.storage;
     if (chore.type == ChoreType.harvestHerbs) {
-      updatedPantry = Map<String, int>.from(_state.pantry);
-      updatedPantry['malunggay'] = (updatedPantry['malunggay'] ?? 0) + 2;
-      updatedPantry['kangkong'] = (updatedPantry['kangkong'] ?? 0) + 1;
+      final updatedBag = Map<String, int>.from(updatedStorage.unpackedBag);
+      updatedBag['malunggay'] = (updatedBag['malunggay'] ?? 0) + 2;
+      updatedBag['kangkong'] = (updatedBag['kangkong'] ?? 0) + 1;
+      final baseStorage = updatedStorage.copyWith(
+        unpackedBag: updatedBag,
+        restockRewardEligible: true,
+      );
+      updatedStorage = baseStorage.copyWith(
+        neatnessScore: _computeNeatnessScore(baseStorage),
+      );
+    }
+
+    var updatedWatered = _state.wateredPlantIdsToday;
+    if (chore.type == ChoreType.waterPlants) {
+      final nextWatered = List<String>.from(_state.wateredPlantIdsToday);
+      for (final f in _state.placedFurniture) {
+        if (f.isAppliance) continue;
+        if (FurnitureCatalog.byId(f.itemId)?.category ==
+                FurnitureCategory.plant &&
+            !nextWatered.contains(f.instanceId)) {
+          nextWatered.add(f.instanceId);
+        }
+      }
+      updatedWatered = nextWatered;
     }
 
     _state = _state.copyWith(
       chores: updatedChores,
-      pantry: updatedPantry,
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+      wateredPlantIdsToday: updatedWatered,
       momStats: _state.momStats.copyWith(
         energy: (_state.momStats.energy - effectiveEnergy)
             .clamp(0.0, _state.momStats.maxEnergy),
@@ -1375,8 +1887,13 @@ class GameController extends ChangeNotifier {
     return daylightFactor < 0.55;
   }
 
-  /// Flips the current lit state of lamp [instanceId] and persists the override.
+  /// Flips the current lit state of placed lamp [instanceId] and persists the override.
+  /// Returns `false` if [instanceId] is not currently placed.
   bool toggleLamp(String instanceId) {
+    final exists = _state.placedFurniture.any(
+      (f) => f.instanceId == instanceId,
+    );
+    if (!exists) return false;
     final nextLit = !isLampLit(instanceId);
     final updated = Map<String, bool>.from(_state.lampOverrides);
     updated[instanceId] = nextLit;
@@ -1391,8 +1908,14 @@ class GameController extends ChangeNotifier {
   bool isPlantWateredToday(String instanceId) =>
       _state.wateredPlantIdsToday.contains(instanceId);
 
-  /// Waters a placed plant once per day, granting XP and optional malunggay bonus.
+  /// Waters a placed plant once per day, granting XP, chore bonus cash when
+  /// finishing `waterPlants`, and optional malunggay harvest into bayong.
   bool waterPlant(String instanceId) {
+    final placedMatch = _state.placedFurniture.where(
+      (f) => f.instanceId == instanceId,
+    );
+    if (placedMatch.isEmpty) return false;
+
     if (isPlantWateredToday(instanceId)) {
       _lastFeedbackMessage =
           'Plant is already fresh & hydrated today! 🌿';
@@ -1400,47 +1923,59 @@ class GameController extends ChangeNotifier {
       return false;
     }
 
-    final placedMatch = _state.placedFurniture.where(
-      (f) => f.instanceId == instanceId,
-    );
-    final grantsMalunggay = placedMatch.isNotEmpty &&
+    final grantsMalunggay =
         _herbBonusPlantItemIds.contains(placedMatch.first.itemId);
 
-    var updatedPantry = _state.pantry;
+    var updatedStorage = _state.storage;
     if (grantsMalunggay) {
-      updatedPantry = Map<String, int>.from(_state.pantry);
-      updatedPantry['malunggay'] = (updatedPantry['malunggay'] ?? 0) + 1;
+      final updatedBag = Map<String, int>.from(updatedStorage.unpackedBag);
+      updatedBag['malunggay'] = (updatedBag['malunggay'] ?? 0) + 1;
+      final baseStorage = updatedStorage.copyWith(
+        unpackedBag: updatedBag,
+        restockRewardEligible: true,
+      );
+      updatedStorage = baseStorage.copyWith(
+        neatnessScore: _computeNeatnessScore(baseStorage),
+      );
     }
 
     var updatedChores = _state.chores;
-    var completedWaterChore = false;
+    ActiveChore? completedChore;
     final waterIdx = _state.chores.indexWhere(
       (c) => !c.isCompleted && c.type == ChoreType.waterPlants,
     );
     if (waterIdx >= 0) {
       updatedChores = List<ActiveChore>.from(_state.chores);
-      updatedChores[waterIdx] = updatedChores[waterIdx].copyWith(
+      completedChore = updatedChores[waterIdx].copyWith(
         isCompleted: true,
         progress: 1.0,
       );
-      completedWaterChore = true;
+      updatedChores[waterIdx] = completedChore;
     }
 
     _state = _state.copyWith(
       wateredPlantIdsToday: [..._state.wateredPlantIdsToday, instanceId],
-      pantry: updatedPantry,
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
       chores: updatedChores,
       momStats: _state.momStats.copyWith(
-        energy: (_state.momStats.energy - 5.0)
+        energy: (_state.momStats.energy - ChoreType.waterPlants.baseEnergyCost)
             .clamp(0.0, _state.momStats.maxEnergy),
       ),
-      choresDoneToday: completedWaterChore
+      choresDoneToday: completedChore != null
           ? _state.choresDoneToday + 1
           : _state.choresDoneToday,
     );
 
+    if (completedChore != null && completedChore.cashBonus > 0) {
+      _earnCash(
+        completedChore.cashBonus,
+        title: 'Chore bonus: ${completedChore.title}',
+        category: 'Bonus',
+      );
+    }
     _grantXp(16);
-    if (completedWaterChore) {
+    if (completedChore != null) {
       _advanceQuest('chore', 1);
     }
     _lastFeedbackMessage = grantsMalunggay
@@ -1468,11 +2003,9 @@ class GameController extends ChangeNotifier {
       return false;
     }
 
-    final updatedPantry = Map<String, int>.from(_state.pantry);
     final updatedBag = Map<String, int>.from(_state.storage.unpackedBag);
     final updatedList = Map<String, int>.from(_state.finance.groceryList);
     cleanCart.forEach((itemId, qty) {
-      updatedPantry[itemId] = (updatedPantry[itemId] ?? 0) + qty;
       updatedBag[itemId] = (updatedBag[itemId] ?? 0) + qty;
       final remaining = (updatedList[itemId] ?? 0) - qty;
       if (remaining <= 0) {
@@ -1482,25 +2015,37 @@ class GameController extends ChangeNotifier {
       }
     });
 
-    final baseStorage = _state.storage.copyWith(unpackedBag: updatedBag);
+    final baseStorage = _state.storage.copyWith(
+      unpackedBag: updatedBag,
+      restockRewardEligible: true,
+    );
     final updatedStorage = baseStorage.copyWith(
       neatnessScore: _computeNeatnessScore(baseStorage),
     );
 
     _spendCash(totalCost, title: 'Palengke / Mart Haul', category: 'Groceries');
     _state = _state.copyWith(
-      pantry: updatedPantry,
       storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
       finance: _state.finance.copyWith(groceryList: updatedList),
     );
     _grantXp(16);
     _advanceQuest('grocery', 1);
-    _lastFeedbackMessage = 'Groceries stocked in pantry! Ready to unpack 🧊 (₱$totalCost)';
+    _lastFeedbackMessage =
+        'Groceries stocked in bayong! Ready to unpack 🧊 (₱$totalCost)';
     _commit();
     return true;
   }
 
   // --- TikTok Fridge, Freezer & Pantry Storage ---
+
+  String _nonIdealChillNote(String itemId, StorageContainerSlot container) {
+    final name = GroceryCatalog.byId(itemId)?.name ?? itemId;
+    if (itemId == 'eggs' && container.zone == StorageZone.freezer) {
+      return 'Stored $name in ${container.title} — eggs chill best in the Fridge tray! 🥚';
+    }
+    return 'Stored $name in ${container.title} — chills best in its ideal bin! 🧊';
+  }
 
   /// Stocks [qty] of [itemId] into an unlocked organizer container.
   /// Allows placing any item anywhere (ideal matches earn Perfect Chill!).
@@ -1546,14 +2091,18 @@ class GameController extends ChangeNotifier {
 
     final isIdeal = container.isIdealFor(itemId);
     final name = GroceryCatalog.byId(itemId)?.name ?? itemId;
-    _state = _state.copyWith(storage: updatedStorage);
+    _state = _state.copyWith(
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+    );
     _lastFeedbackMessage = isIdeal
         ? '✨ Perfect Chill! Stored $name in ${container.title}'
-        : 'Stored $name in ${container.title} 🧊';
+        : _nonIdealChillNote(itemId, container);
 
     if (fromUnpackedBag &&
         hadBagItemsBefore &&
-        updatedStorage.unpackedCount == 0) {
+        updatedStorage.unpackedCount == 0 &&
+        updatedStorage.restockRewardEligible) {
       _grantRestockBonus();
     }
     _commit();
@@ -1601,15 +2150,19 @@ class GameController extends ChangeNotifier {
     final name = GroceryCatalog.byId(itemId)?.name ?? itemId;
     final isIdeal = to.isIdealFor(itemId);
 
-    _state = _state.copyWith(storage: updatedStorage);
+    _state = _state.copyWith(
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+    );
     _lastFeedbackMessage = isIdeal
         ? '✨ Perfect Chill! Moved $name to ${to.title}'
-        : 'Moved $name to ${to.title} 🧊';
+        : _nonIdealChillNote(itemId, to);
     _commit();
     return true;
   }
 
   /// Pulls [qty] of [itemId] from an unlocked container back into [unpackedBag].
+  /// Never re-enables [HomeStorageState.restockRewardEligible].
   bool removeStorageItem({
     required String itemId,
     required String containerId,
@@ -1647,7 +2200,10 @@ class GameController extends ChangeNotifier {
     );
     final name = GroceryCatalog.byId(itemId)?.name ?? itemId;
 
-    _state = _state.copyWith(storage: updatedStorage);
+    _state = _state.copyWith(
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+    );
     _lastFeedbackMessage = 'Unpacked $name back to your basket 🧺';
     _commit();
     return true;
@@ -1680,20 +2236,109 @@ class GameController extends ChangeNotifier {
       neatnessScore: _computeNeatnessScore(baseStorage),
     );
 
-    _state = _state.copyWith(storage: updatedStorage);
-    _lastFeedbackMessage = 'Unlocked ${container.title}! Ready to fill 🧊✨';
+    _state = _state.copyWith(
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+    );
+    _lastFeedbackMessage =
+        'Unlocked ${container.title}! (+10 Neatness Bonus) 🧊✨';
     _commit();
     return true;
   }
 
-  /// Automatically sorts unpacked groceries into ideal unlocked containers,
-  /// falling back to any unlocked container with remaining space.
+  /// Automatically sorts unpacked groceries into ideal unlocked containers
+  /// (never putting raw groceries into Glass Meal-Prep). When [unpackedCount]
+  /// is 0, runs **"Tidy Misplaced"** moving non-ideal items into ideal bins.
   int autoOrganizeStorage() {
     final hadBagItemsBefore = _state.storage.unpackedCount > 0;
-    if (!hadBagItemsBefore) return 0;
-
     final updatedContainers =
         List<StorageContainerSlot>.from(_state.storage.containers);
+
+    bool isMealLock(StorageContainerSlot c) =>
+        c.kind == ContainerKind.cookedMealLock || c.id == 'ref_meal_locks';
+
+    List<int> idealContainerIndices(String itemId, {int? excludeIndex}) {
+      final indices = <int>[];
+      for (var i = 0; i < updatedContainers.length; i++) {
+        if (i == excludeIndex) continue;
+        final c = updatedContainers[i];
+        if (c.unlocked &&
+            !isMealLock(c) &&
+            c.isIdealFor(itemId) &&
+            c.remainingCapacity > 0) {
+          indices.add(i);
+        }
+      }
+      indices.sort((a, b) {
+        final ca = updatedContainers[a];
+        final cb = updatedContainers[b];
+        final priceCmp = ca.unlockPrice.compareTo(cb.unlockPrice);
+        if (priceCmp != 0) return priceCmp;
+        final specificityCmp =
+            ca.idealItemIds.length.compareTo(cb.idealItemIds.length);
+        if (specificityCmp != 0) return specificityCmp;
+        return a.compareTo(b);
+      });
+      return indices;
+    }
+
+    // Mode B: Tidy Misplaced when bayong is empty.
+    if (!hadBagItemsBefore) {
+      var movedCount = 0;
+      for (var fromIdx = 0; fromIdx < updatedContainers.length; fromIdx++) {
+        final from = updatedContainers[fromIdx];
+        if (!from.unlocked || isMealLock(from)) continue;
+        final itemEntries = List<MapEntry<String, int>>.from(
+          from.storedItems.entries,
+        );
+        final updatedFromStored = Map<String, int>.from(from.storedItems);
+        var fromChanged = false;
+
+        for (final entry in itemEntries) {
+          final itemId = entry.key;
+          var qty = entry.value;
+          if (qty <= 0 || from.isIdealFor(itemId)) continue;
+          final targets = idealContainerIndices(itemId, excludeIndex: fromIdx);
+          for (final toIdx in targets) {
+            if (qty <= 0) break;
+            final to = updatedContainers[toIdx];
+            if (to.remainingCapacity <= 0) continue;
+            final toMove = qty.clamp(0, to.remainingCapacity);
+            final toStored = Map<String, int>.from(to.storedItems);
+            toStored[itemId] = (toStored[itemId] ?? 0) + toMove;
+            updatedContainers[toIdx] = to.copyWith(storedItems: toStored);
+            qty -= toMove;
+            movedCount += toMove;
+            fromChanged = true;
+          }
+          if (qty <= 0) {
+            updatedFromStored.remove(itemId);
+          } else {
+            updatedFromStored[itemId] = qty;
+          }
+        }
+        if (fromChanged) {
+          updatedContainers[fromIdx] =
+              updatedContainers[fromIdx].copyWith(storedItems: updatedFromStored);
+        }
+      }
+
+      if (movedCount == 0) return 0;
+      final baseStorage = _state.storage.copyWith(containers: updatedContainers);
+      final updatedStorage = baseStorage.copyWith(
+        neatnessScore: _computeNeatnessScore(baseStorage),
+      );
+      _state = _state.copyWith(
+        storage: updatedStorage,
+        pantry: _recomputePantryFromStorage(updatedStorage),
+      );
+      _lastFeedbackMessage =
+          'Tidied $movedCount misplaced item${movedCount == 1 ? '' : 's'} into ideal bins! ✨';
+      _commit();
+      return movedCount;
+    }
+
+    // Mode A: Sort unpacked groceries from bayong.
     final updatedBag = Map<String, int>.from(_state.storage.unpackedBag);
     var sortedCount = 0;
 
@@ -1706,26 +2351,8 @@ class GameController extends ChangeNotifier {
         continue;
       }
 
-      // Pass 1: ideal unlocked containers, preferring dedicated organizers
-      // (lower unlockPrice, more specific idealItemIds) over flex bins.
-      final idealIndices = <int>[];
-      for (var i = 0; i < updatedContainers.length; i++) {
-        final c = updatedContainers[i];
-        if (c.unlocked && c.isIdealFor(itemId) && c.remainingCapacity > 0) {
-          idealIndices.add(i);
-        }
-      }
-      idealIndices.sort((a, b) {
-        final ca = updatedContainers[a];
-        final cb = updatedContainers[b];
-        final priceCmp = ca.unlockPrice.compareTo(cb.unlockPrice);
-        if (priceCmp != 0) return priceCmp;
-        final specificityCmp =
-            ca.idealItemIds.length.compareTo(cb.idealItemIds.length);
-        if (specificityCmp != 0) return specificityCmp;
-        return a.compareTo(b);
-      });
-      for (final i in idealIndices) {
+      // Pass 1: ideal unlocked containers (preferring dedicated starter organizers).
+      for (final i in idealContainerIndices(itemId)) {
         if (remaining <= 0) break;
         final c = updatedContainers[i];
         if (c.remainingCapacity <= 0) continue;
@@ -1737,10 +2364,10 @@ class GameController extends ChangeNotifier {
         sortedCount += toPlace;
       }
 
-      // Pass 2: fallback to any unlocked container with capacity.
+      // Pass 2: fallback to any unlocked non-meal-lock container with capacity.
       for (var i = 0; i < updatedContainers.length && remaining > 0; i++) {
         final c = updatedContainers[i];
-        if (!c.unlocked || c.remainingCapacity <= 0) continue;
+        if (!c.unlocked || isMealLock(c) || c.remainingCapacity <= 0) continue;
         final toPlace = remaining.clamp(0, c.remainingCapacity);
         final stored = Map<String, int>.from(c.storedItems);
         stored[itemId] = (stored[itemId] ?? 0) + toPlace;
@@ -1765,11 +2392,15 @@ class GameController extends ChangeNotifier {
     final updatedStorage = baseStorage.copyWith(
       neatnessScore: _computeNeatnessScore(baseStorage),
     );
-    _state = _state.copyWith(storage: updatedStorage);
+    _state = _state.copyWith(
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
+    );
     _lastFeedbackMessage =
         'Auto-organized $sortedCount item${sortedCount == 1 ? '' : 's'} into cozy containers! ✨';
 
-    if (hadBagItemsBefore && updatedStorage.unpackedCount == 0) {
+    if (updatedStorage.unpackedCount == 0 &&
+        updatedStorage.restockRewardEligible) {
       _grantRestockBonus();
     }
     _commit();
@@ -1839,8 +2470,9 @@ class GameController extends ChangeNotifier {
       finance: _state.finance.copyWith(
         bills: updatedBills,
         onTimeBillStreak: onTime
-            ? _state.finance.onTimeBillStreak + 1
-            : _state.finance.onTimeBillStreak,
+            ? (_state.finance.onTimeBillStreak + 1)
+                .clamp(0, FinanceState.maxOnTimeBillStreak)
+            : 0,
       ),
       billPaidOnTimeToday: _state.billPaidOnTimeToday || onTime,
     );
@@ -1848,7 +2480,7 @@ class GameController extends ChangeNotifier {
     _advanceQuest('bill', 1);
     _lastFeedbackMessage = onTime
         ? 'Paid ${bill.title} on time! Streak +1 🎉'
-        : 'Paid ${bill.title}! Zero stress.';
+        : 'Paid ${bill.title}! Streak reset — zero stress.';
     _commit();
     return true;
   }
@@ -1874,12 +2506,84 @@ class GameController extends ChangeNotifier {
         savingsGoal: SavingsGoal(
           title: cleanTitle,
           targetAmount: safeTarget,
-          currentSaved: _state.finance.cash.clamp(0, safeTarget),
+          currentSaved: _state.finance.savingsGoal.currentSaved
+              .clamp(0, safeTarget),
         ),
       ),
     );
     _lastFeedbackMessage = 'Savings goal updated: $cleanTitle!';
     _commit();
+  }
+
+  /// Transfers [amount] from wallet cash into the family savings bucket.
+  bool depositToSavingsGoal(int amount) {
+    if (amount <= 0) return false;
+    final fin = _state.finance;
+    final goal = fin.savingsGoal;
+    final remaining = (goal.targetAmount - goal.currentSaved).clamp(0, 1000000);
+    if (remaining <= 0) {
+      _lastFeedbackMessage =
+          '${goal.title} is already 100% funded! 🎉';
+      notifyListeners();
+      return false;
+    }
+    if (fin.cash < amount) {
+      _lastFeedbackMessage = 'Need ₱$amount in wallet to deposit.';
+      notifyListeners();
+      return false;
+    }
+    final deposit = amount.clamp(1, remaining);
+    final entry = TransactionEntry(
+      id: _nextId('tx_save'),
+      day: _state.day,
+      minuteOfDay: _state.minuteOfDay,
+      title: 'Saved to ${goal.title}',
+      category: 'Savings',
+      amount: -deposit,
+      isIncome: false,
+    );
+    _state = _state.copyWith(
+      finance: fin.copyWith(
+        cash: (fin.cash - deposit).clamp(0, 10000000),
+        savingsGoal: goal.copyWith(currentSaved: goal.currentSaved + deposit),
+        transactions: [entry, ...fin.transactions].take(60).toList(),
+      ),
+    );
+    _lastFeedbackMessage = 'Saved ₱$deposit toward ${goal.title}! 🐷✨';
+    _commit();
+    return true;
+  }
+
+  /// Moves [amount] back from the family savings bucket into wallet cash.
+  bool withdrawFromSavingsGoal(int amount) {
+    if (amount <= 0) return false;
+    final fin = _state.finance;
+    final goal = fin.savingsGoal;
+    if (goal.currentSaved <= 0) {
+      _lastFeedbackMessage = 'No savings left in ${goal.title} to withdraw.';
+      notifyListeners();
+      return false;
+    }
+    final withdraw = amount.clamp(1, goal.currentSaved);
+    final entry = TransactionEntry(
+      id: _nextId('tx_unsave'),
+      day: _state.day,
+      minuteOfDay: _state.minuteOfDay,
+      title: 'Withdrew from ${goal.title}',
+      category: 'Savings',
+      amount: withdraw,
+      isIncome: true,
+    );
+    _state = _state.copyWith(
+      finance: fin.copyWith(
+        cash: (fin.cash + withdraw).clamp(0, 10000000),
+        savingsGoal: goal.copyWith(currentSaved: goal.currentSaved - withdraw),
+        transactions: [entry, ...fin.transactions].take(60).toList(),
+      ),
+    );
+    _lastFeedbackMessage = 'Moved ₱$withdraw back to wallet.';
+    _commit();
+    return true;
   }
 
   // --- Phone, Calls & Dates ---
@@ -1913,6 +2617,7 @@ class GameController extends ChangeNotifier {
       text: option.responseText,
       day: _state.day,
       minuteOfDay: _state.minuteOfDay,
+      isRead: true,
     );
 
     _state = _state.copyWith(
@@ -1927,7 +2632,7 @@ class GameController extends ChangeNotifier {
         clearActiveIncomingCall: true,
         pendingHusbandDelivery: pending,
         calledHusbandToday: true,
-        messages: [..._state.phone.messages, callRecap],
+        messages: _appendMessage(_state.phone.messages, callRecap),
       ),
     );
     _grantXp(16);
@@ -1948,18 +2653,31 @@ class GameController extends ChangeNotifier {
   }
 
   String? callHusbandAction(String actionType, {String? requestedItemId}) {
-    final name = _state.phone.husbandName;
-    final pending = Map<String, int>.from(_state.phone.pendingHusbandDelivery);
+    final phone = _state.phone;
+    final name = phone.husbandName;
+    final pending = Map<String, int>.from(phone.pendingHusbandDelivery);
     String response;
     var loveDelta = 0.0;
     var cashBonus = 0;
+    var nextBudgetRequested = phone.budgetRequestedToday;
+    var nextPabiliCount = phone.pabiliCountToday;
+    var nextMissYouCount = phone.missYouCountToday;
 
     switch (actionType) {
       case 'check_in':
         loveDelta = 8.0;
-        response =
-            'Just hearing your voice makes work lighter, mahal! See you at 5:00 PM. 💛';
+        response = DialogueCatalog.outgoingReplyVariant(
+          actionType: actionType,
+          seed: _state.day + phone.messages.length,
+          toddlerName: _state.toddler.name,
+        );
       case 'ask_grocery':
+        if (phone.remainingPabiliToday <= 0) {
+          _lastFeedbackMessage =
+              '$name’s bayong is full for today (2/2 pabili)! Try tomorrow 🛍️';
+          notifyListeners();
+          return null;
+        }
         final itemId = requestedItemId != null &&
                 GroceryCatalog.byId(requestedItemId) != null
             ? requestedItemId
@@ -1967,18 +2685,44 @@ class GameController extends ChangeNotifier {
         final item = GroceryCatalog.byId(itemId)!;
         final qty = item.category == GroceryCategory.protein ? 1 : 2;
         pending[itemId] = (pending[itemId] ?? 0) + qty;
+        nextPabiliCount++;
         loveDelta = 5.0;
-        response =
-            'Got it, love! I will pick up $qty× ${item.name} and bring it home at 5:00 PM! 🛍️';
+        response = DialogueCatalog.outgoingReplyVariant(
+          actionType: actionType,
+          seed: _state.day + nextPabiliCount,
+          toddlerName: _state.toddler.name,
+          itemLabel: item.name,
+          qty: qty,
+        );
       case 'request_budget':
+        if (!phone.canRequestBudgetToday) {
+          _lastFeedbackMessage =
+              'Already requested extra palengke budget today (1/1)! 💸';
+          notifyListeners();
+          return null;
+        }
+        nextBudgetRequested = true;
         loveDelta = 2.0;
         cashBonus = 350;
-        response =
-            'Sent ₱350 for our palengke run! Thank you for taking such good care of us.';
+        response = DialogueCatalog.outgoingReplyVariant(
+          actionType: actionType,
+          seed: _state.day,
+          toddlerName: _state.toddler.name,
+        );
       case 'miss_you':
+        if (!phone.canMissYouToday) {
+          _lastFeedbackMessage =
+              '$name is blushing nonstop (2/2 today)! Give him a big hug at 5:00 PM 💕';
+          notifyListeners();
+          return null;
+        }
+        nextMissYouCount++;
         loveDelta = 12.0;
-        response =
-            'Awww uwi na ako soon! Saving all my hugs for you and ${_state.toddler.name}! 😘';
+        response = DialogueCatalog.outgoingReplyVariant(
+          actionType: actionType,
+          seed: _state.day + nextMissYouCount,
+          toddlerName: _state.toddler.name,
+        );
       default:
         return null;
     }
@@ -1999,13 +2743,17 @@ class GameController extends ChangeNotifier {
       text: response,
       day: _state.day,
       minuteOfDay: _state.minuteOfDay,
+      isRead: true,
     );
 
     _state = _state.copyWith(
       phone: _state.phone.copyWith(
         calledHusbandToday: true,
+        budgetRequestedToday: nextBudgetRequested,
+        pabiliCountToday: nextPabiliCount,
+        missYouCountToday: nextMissYouCount,
         pendingHusbandDelivery: pending,
-        messages: [..._state.phone.messages, msg],
+        messages: _appendMessage(_state.phone.messages, msg),
       ),
     );
     _grantXp(14);
@@ -2026,12 +2774,13 @@ class GameController extends ChangeNotifier {
     }
 
     final choice = msg.choices[choiceIndex];
-    final updatedMessages = List<ChatMessage>.from(_state.phone.messages);
+    var updatedMessages = List<ChatMessage>.from(_state.phone.messages);
     updatedMessages[idx] = msg.copyWith(
       isRead: true,
       selectedChoiceIndex: choiceIndex,
     );
-    updatedMessages.add(
+    updatedMessages = _appendMessage(
+      updatedMessages,
       ChatMessage(
         id: _nextId('msg_player'),
         senderName: _state.momStats.name,
@@ -2043,7 +2792,8 @@ class GameController extends ChangeNotifier {
         isRead: true,
       ),
     );
-    updatedMessages.add(
+    updatedMessages = _appendMessage(
+      updatedMessages,
       ChatMessage(
         id: _nextId('msg_reply'),
         senderName: msg.senderName,
@@ -2066,14 +2816,23 @@ class GameController extends ChangeNotifier {
       _addLove(choice.loveDelta.toDouble());
     }
 
-    final updatedPantry = Map<String, int>.from(_state.pantry);
+    var updatedStorage = _state.storage;
     if (choice.addsGroceryItemId != null && choice.addsGroceryQty > 0) {
       final id = choice.addsGroceryItemId!;
-      updatedPantry[id] = (updatedPantry[id] ?? 0) + choice.addsGroceryQty;
+      final updatedBag = Map<String, int>.from(updatedStorage.unpackedBag);
+      updatedBag[id] = (updatedBag[id] ?? 0) + choice.addsGroceryQty;
+      final baseStorage = updatedStorage.copyWith(
+        unpackedBag: updatedBag,
+        restockRewardEligible: true,
+      );
+      updatedStorage = baseStorage.copyWith(
+        neatnessScore: _computeNeatnessScore(baseStorage),
+      );
     }
 
     _state = _state.copyWith(
-      pantry: updatedPantry,
+      storage: updatedStorage,
+      pantry: _recomputePantryFromStorage(updatedStorage),
       momStats: _state.momStats.copyWith(
         energy: (_state.momStats.energy + choice.energyDelta)
             .clamp(0.0, _state.momStats.maxEnergy),
@@ -2100,12 +2859,21 @@ class GameController extends ChangeNotifier {
   }
 
   PlannedDate? planDate(DateTheme theme, int day) {
+    final safeDay = day < _state.day ? _state.day : day;
+    final duplicate = _state.phone.plannedDates.any(
+      (d) => !d.isCelebrated && d.theme == theme && d.scheduledDay == safeDay,
+    );
+    if (duplicate) {
+      _lastFeedbackMessage =
+          '${theme.label} is already planned for Day $safeDay! 💕';
+      notifyListeners();
+      return null;
+    }
     if (_state.finance.cash < theme.cost) {
       _lastFeedbackMessage = 'Need ₱${theme.cost} to plan ${theme.label}.';
       notifyListeners();
       return null;
     }
-    final safeDay = day < _state.day ? _state.day : day;
     final date = PlannedDate(
       id: _nextId('date'),
       theme: theme,
@@ -2125,11 +2893,18 @@ class GameController extends ChangeNotifier {
     return date;
   }
 
-  FamilyMemory? celebratePlannedDate(String dateId) {
+  FamilyMemory? celebratePlannedDate(String dateId, {bool allowEarly = false}) {
     final idx = _state.phone.plannedDates.indexWhere((d) => d.id == dateId);
     if (idx < 0 || _state.phone.plannedDates[idx].isCelebrated) return null;
 
     final planned = _state.phone.plannedDates[idx];
+    if (!allowEarly && _state.day < planned.scheduledDay) {
+      _lastFeedbackMessage =
+          'Scheduled for Day ${planned.scheduledDay}! Wait until then or celebrate early 💕';
+      notifyListeners();
+      return null;
+    }
+
     final script = DialogueCatalog.dateScript(
       planned.theme,
       momName: _state.momStats.name,
@@ -2151,11 +2926,12 @@ class GameController extends ChangeNotifier {
       memoryUnlockedId: memory.id,
     );
 
-    _addLove(planned.theme.loveGain);
+    final onScheduleBonus = _state.day == planned.scheduledDay ? 5.0 : 0.0;
+    _addLove(planned.theme.loveGain + onScheduleBonus);
     _state = _state.copyWith(
       phone: _state.phone.copyWith(
         plannedDates: updatedDates,
-        memories: [..._state.phone.memories, memory],
+        memories: _appendMemory(_state.phone.memories, memory),
         nextAnniversaryDay: planned.isAnniversary
             ? _state.day + 14
             : _state.phone.nextAnniversaryDay,
@@ -2163,7 +2939,9 @@ class GameController extends ChangeNotifier {
     );
     _activeDateCutscene = script;
     _grantXp(45);
-    _lastFeedbackMessage = 'New memory unlocked: ${memory.title}! 📸';
+    _lastFeedbackMessage = onScheduleBonus > 0
+        ? 'New memory unlocked: ${memory.title}! (+5 On-Time Love!) 📸'
+        : 'New memory unlocked: ${memory.title}! 📸';
     _commit();
     return memory;
   }
@@ -2195,7 +2973,10 @@ class GameController extends ChangeNotifier {
   }
 
   void updateSettings(GameSettings settings) {
-    _state = _state.copyWith(settings: settings);
+    _state = _state.copyWith(
+      settings: settings,
+      weather: settings.weatherEnabled ? _state.weather : WeatherKind.sunny,
+    );
     _commit();
   }
 
@@ -2204,15 +2985,15 @@ class GameController extends ChangeNotifier {
   bool _applyTimeOfDayTriggers(int minuteOfDay) {
     var didTrigger = false;
 
-    // Husband work hours: 8:00 AM (480) to 5:00 PM (1020).
-    final atWork = minuteOfDay >= 480 && minuteOfDay < 1020;
+    // Husband work hours unified with husbandActivity (485..1014).
+    final atWork = minuteOfDay >= 485 && minuteOfDay < 1015;
     if (_state.phone.husbandAtWork != atWork) {
       _state = _state.copyWith(
         phone: _state.phone.copyWith(husbandAtWork: atWork),
       );
     }
 
-    // Natural afternoon incoming call (Day 1 at 1:00 PM / minute 780, subsequent days 1:00 PM).
+    // Natural afternoon incoming call (1:00 PM / minute 780..1079).
     if (_state.phone.activeIncomingCall == null &&
         _state.phone.lastIncomingCallDay < _state.day &&
         minuteOfDay >= 780 &&
@@ -2222,6 +3003,7 @@ class GameController extends ChangeNotifier {
         toddlerName: _state.toddler.name,
         day: _state.day,
         minuteOfDay: minuteOfDay,
+        nextAnniversaryDay: _state.phone.nextAnniversaryDay,
       );
       _state = _state.copyWith(
         day1CallTriggered: _state.day == 1 ? true : _state.day1CallTriggered,
@@ -2239,15 +3021,17 @@ class GameController extends ChangeNotifier {
     if (!_state.husbandDeliveryArrivedToday &&
         minuteOfDay >= 1020 &&
         _state.phone.pendingHusbandDelivery.isNotEmpty) {
-      final updatedPantry = Map<String, int>.from(_state.pantry);
       final updatedBag = Map<String, int>.from(_state.storage.unpackedBag);
       var itemCount = 0;
       _state.phone.pendingHusbandDelivery.forEach((itemId, qty) {
-        updatedPantry[itemId] = (updatedPantry[itemId] ?? 0) + qty;
+        if (qty <= 0) return;
         updatedBag[itemId] = (updatedBag[itemId] ?? 0) + qty;
         itemCount += qty;
       });
-      final baseStorage = _state.storage.copyWith(unpackedBag: updatedBag);
+      final baseStorage = _state.storage.copyWith(
+        unpackedBag: updatedBag,
+        restockRewardEligible: true,
+      );
       final updatedStorage = baseStorage.copyWith(
         neatnessScore: _computeNeatnessScore(baseStorage),
       );
@@ -2264,14 +3048,14 @@ class GameController extends ChangeNotifier {
 
       _addLove(4.0);
       _state = _state.copyWith(
-        pantry: updatedPantry,
         storage: updatedStorage,
+        pantry: _recomputePantryFromStorage(updatedStorage),
         husbandDeliveryArrivedToday: true,
         deliveryReceivedTodayCount:
             _state.deliveryReceivedTodayCount + itemCount,
         phone: _state.phone.copyWith(
           pendingHusbandDelivery: const {},
-          messages: [..._state.phone.messages, msg],
+          messages: _appendMessage(_state.phone.messages, msg),
         ),
       );
       _lastFeedbackMessage =
@@ -2282,10 +3066,9 @@ class GameController extends ChangeNotifier {
     return didTrigger;
   }
 
-  void _rolloverDay() {
+  /// Prepares the end-of-day journal modal while keeping `day` at Day N (10:00 PM night).
+  void _prepareDaySummary() {
     final finishedDay = _state.day;
-    final nextDay = finishedDay + 1;
-
     final highlight = _state.familyDinnerServedToday
         ? 'Shared a warm family dinner together!'
         : _state.phone.baonPackedToday
@@ -2301,6 +3084,7 @@ class GameController extends ChangeNotifier {
       choresDone: _state.choresDoneToday,
       cashEarned: _state.cashEarnedToday,
       cashSpent: _state.cashSpentToday,
+      xpEarnedToday: _state.xpEarnedToday,
       loveGained: _state.loveGainedToday,
       toddlerHappinessAvg: _state.toddler.happinessAverage,
       baonPacked: _state.phone.baonPackedToday,
@@ -2310,13 +3094,33 @@ class GameController extends ChangeNotifier {
       highlightNote: highlight,
     );
 
+    _state = _state.copyWith(
+      minuteOfDay: 1320, // 10:00 PM cozy night behind the Day Journal
+      isPaused: true,
+      lastDaySummary: summary,
+      showDaySummary: true,
+    );
+  }
+
+  /// Advances state cleanly from Day N into fresh morning Day N+1 (7:00 AM).
+  void _advanceToNextDay() {
+    final nextDay = _state.day + 1;
+    _minuteFraction = 0.0;
+
+    final nextWeather = _state.settings.weatherEnabled
+        ? (nextDay % 4 == 0
+            ? WeatherKind.rainy
+            : nextDay % 3 == 0
+                ? WeatherKind.breezy
+                : WeatherKind.sunny)
+        : WeatherKind.sunny;
+
     // Advance state into fresh morning (7:00 AM).
     _state = _state.copyWith(
       day: nextDay,
       minuteOfDay: 420,
       isPaused: false,
-      lastDaySummary: summary,
-      showDaySummary: true,
+      weather: nextWeather,
       dailyDealItemIds: GroceryCatalog.dailyDealsForDay(nextDay),
       quests: DialogueCatalog.generateDailyQuests(
         day: nextDay,
@@ -2341,12 +3145,16 @@ class GameController extends ChangeNotifier {
         baonPackedToday: false,
         clearBaonQuality: true,
         calledHusbandToday: false,
+        budgetRequestedToday: false,
+        pabiliCountToday: 0,
+        missYouCountToday: 0,
         clearActiveIncomingCall: true,
       ),
       mealsCookedToday: 0,
       choresDoneToday: 0,
       cashEarnedToday: 0,
       cashSpentToday: 0,
+      xpEarnedToday: 0,
       loveGainedToday: 0.0,
       billPaidOnTimeToday: false,
       deliveryReceivedTodayCount: 0,
@@ -2355,11 +3163,18 @@ class GameController extends ChangeNotifier {
       familyDinnerServedToday: false,
       roboWalisAutoCleanBuffer: 0.0,
       wateredPlantIdsToday: const [],
+      focusClaimsToday: 0,
     );
+
+    if (nextWeather == WeatherKind.rainy) {
+      _autoWaterBalconyPlantsForRain();
+    }
 
     // Payday check every paydayIntervalDays (default 3).
     if (nextDay >= _state.finance.nextPaydayDay) {
-      final streakBonus = _state.finance.onTimeBillStreak * 100;
+      final streakBonus =
+          _state.finance.onTimeBillStreak.clamp(0, FinanceState.maxOnTimeBillStreak) *
+              100;
       final totalAllowance = _state.finance.baseAllowance + streakBonus;
       _earnCash(
         totalAllowance,
@@ -2375,28 +3190,42 @@ class GameController extends ChangeNotifier {
       );
     }
 
-    // Auto-pay any enabled bills due today (or gently refresh recurring bills).
+    // Auto-pay bills due on/before nextDay and reset streak if any bill is overdue.
     final updatedBills = List<HouseholdBill>.from(_state.finance.bills);
+    var nextStreak = _state.finance.onTimeBillStreak;
+    var anyOverdue = false;
     for (var i = 0; i < updatedBills.length; i++) {
       final b = updatedBills[i];
       if (!b.isPaid && b.autoPay && b.dueDay <= nextDay) {
         if (_state.finance.cash >= b.amount) {
+          final isOnTime = b.dueDay >= nextDay;
           updatedBills[i] = b.copyWith(isPaid: true, paidOnDay: nextDay);
           _spendCash(
             b.amount,
             title: 'Auto-paid ${b.title}',
             category: 'Bills',
           );
-          _state = _state.copyWith(
-            finance: _state.finance.copyWith(
-              onTimeBillStreak: _state.finance.onTimeBillStreak + 1,
-            ),
-          );
+          if (isOnTime) {
+            nextStreak =
+                (nextStreak + 1).clamp(0, FinanceState.maxOnTimeBillStreak);
+          } else {
+            anyOverdue = true;
+          }
+        } else if (b.dueDay < nextDay) {
+          anyOverdue = true;
         }
+      } else if (!b.isPaid && b.dueDay < nextDay) {
+        anyOverdue = true;
       }
     }
+    if (anyOverdue) {
+      nextStreak = 0;
+    }
     _state = _state.copyWith(
-      finance: _state.finance.copyWith(bills: updatedBills),
+      finance: _state.finance.copyWith(
+        bills: updatedBills,
+        onTimeBillStreak: nextStreak.clamp(0, FinanceState.maxOnTimeBillStreak),
+      ),
     );
 
     // Deliver a cozy daily neighborhood/Lola message.
@@ -2408,29 +3237,78 @@ class GameController extends ChangeNotifier {
     if (dailyMsg != null) {
       _state = _state.copyWith(
         phone: _state.phone.copyWith(
-          messages: [..._state.phone.messages, dailyMsg],
+          messages: _appendMessage(_state.phone.messages, dailyMsg),
         ),
       );
     }
 
-    // Every 7 days, gently queue fresh rent/utility bills if all old ones are paid.
+    // Recurring bills without duplicating already-unpaid bills of the same type.
+    final newBills = <HouseholdBill>[];
+    bool hasUnpaidType(BillType type) =>
+        _state.finance.bills.any((b) => !b.isPaid && b.type == type);
+
     if (nextDay % 7 == 0) {
-      final newBills = <HouseholdBill>[
-        HouseholdBill(
-          id: 'bill_d${nextDay}_elec',
-          type: BillType.electricity,
-          title: 'Electricity (Meralco)',
-          amount: 880,
-          dueDay: nextDay + 3,
-        ),
-        HouseholdBill(
-          id: 'bill_d${nextDay}_rent',
-          type: BillType.rent,
-          title: 'House Rent',
-          amount: 1600,
-          dueDay: nextDay + 5,
-        ),
-      ];
+      if (!hasUnpaidType(BillType.electricity)) {
+        newBills.add(
+          HouseholdBill(
+            id: 'bill_d${nextDay}_elec',
+            type: BillType.electricity,
+            title: 'Electricity (Meralco)',
+            amount: 880,
+            dueDay: nextDay + 3,
+          ),
+        );
+      }
+      if (!hasUnpaidType(BillType.rent)) {
+        newBills.add(
+          HouseholdBill(
+            id: 'bill_d${nextDay}_rent',
+            type: BillType.rent,
+            title: 'House Rent',
+            amount: 1600,
+            dueDay: nextDay + 5,
+          ),
+        );
+      }
+    }
+
+    if (nextDay % 14 == 0) {
+      if (!hasUnpaidType(BillType.water)) {
+        newBills.add(
+          HouseholdBill(
+            id: 'bill_d${nextDay}_water',
+            type: BillType.water,
+            title: 'Water Utility',
+            amount: 320,
+            dueDay: nextDay + 4,
+          ),
+        );
+      }
+      if (!hasUnpaidType(BillType.toddlerSupplies)) {
+        newBills.add(
+          HouseholdBill(
+            id: 'bill_d${nextDay}_toddler',
+            type: BillType.toddlerSupplies,
+            title: 'Toddler Diapers & Milk',
+            amount: 650,
+            dueDay: nextDay + 5,
+          ),
+        );
+      }
+      if (!hasUnpaidType(BillType.wifi)) {
+        newBills.add(
+          HouseholdBill(
+            id: 'bill_d${nextDay}_wifi',
+            type: BillType.wifi,
+            title: 'Home Wi-Fi Fiber',
+            amount: 999,
+            dueDay: nextDay + 6,
+          ),
+        );
+      }
+    }
+
+    if (newBills.isNotEmpty) {
       _state = _state.copyWith(
         finance: _state.finance.copyWith(
           bills: [..._state.finance.bills, ...newBills],
@@ -2439,8 +3317,33 @@ class GameController extends ChangeNotifier {
     }
   }
 
+  /// Convenience rollover used by multi-day/midnight Cozy Check-In sync.
+  void _rolloverDay() {
+    _prepareDaySummary();
+    _advanceToNextDay();
+  }
+
+  int _autoWaterBalconyPlantsForRain() {
+    final watered = List<String>.from(_state.wateredPlantIdsToday);
+    var count = 0;
+    for (final f in _state.placedFurniture) {
+      if (f.room != RoomId.balcony || f.isAppliance) continue;
+      final item = FurnitureCatalog.byId(f.itemId);
+      if (item?.category != FurnitureCategory.plant) continue;
+      if (!watered.contains(f.instanceId)) {
+        watered.add(f.instanceId);
+        count++;
+      }
+    }
+    if (count > 0) {
+      _state = _state.copyWith(wateredPlantIdsToday: watered);
+    }
+    return count;
+  }
+
   List<ActiveChore> _spawnDailyChores(int day) {
     final chores = <ActiveChore>[
+      // CRITICAL: Keep ChoreType.tidyToys FIRST.
       ActiveChore(
         id: 'ch_d${day}_toys',
         type: ChoreType.tidyToys,
@@ -2575,7 +3478,7 @@ class GameController extends ChangeNotifier {
     final t = _state.toddler;
     final unlocked = List<String>.from(t.unlockedMilestoneIds);
     final unlockedToday = List<String>.from(_state.milestonesUnlockedToday);
-    final memories = List<FamilyMemory>.from(_state.phone.memories);
+    var memories = List<FamilyMemory>.from(_state.phone.memories);
 
     for (final m in DialogueCatalog.toddlerMilestones) {
       if (unlocked.contains(m.id)) continue;
@@ -2592,7 +3495,8 @@ class GameController extends ChangeNotifier {
 
       unlocked.add(m.id);
       unlockedToday.add(m.title);
-      memories.add(
+      memories = _appendMemory(
+        memories,
         FamilyMemory(
           id: _nextId('mem_ms'),
           title: '${m.emoji} ${m.title}',
@@ -2642,6 +3546,7 @@ class GameController extends ChangeNotifier {
         maxEnergy: maxEnergy,
         energy: level > mom.level ? maxEnergy : mom.energy,
       ),
+      xpEarnedToday: _state.xpEarnedToday + amount,
     );
   }
 
@@ -2667,9 +3572,6 @@ class GameController extends ChangeNotifier {
         cash: newCash,
         totalEarned: fin.totalEarned + amount,
         transactions: [entry, ...fin.transactions].take(60).toList(),
-        savingsGoal: fin.savingsGoal.copyWith(
-          currentSaved: newCash.clamp(0, fin.savingsGoal.targetAmount),
-        ),
       ),
       cashEarnedToday: _state.cashEarnedToday + amount,
     );
@@ -2697,9 +3599,6 @@ class GameController extends ChangeNotifier {
         cash: newCash,
         totalSpent: fin.totalSpent + amount,
         transactions: [entry, ...fin.transactions].take(60).toList(),
-        savingsGoal: fin.savingsGoal.copyWith(
-          currentSaved: newCash.clamp(0, fin.savingsGoal.targetAmount),
-        ),
       ),
       cashSpentToday: _state.cashSpentToday + amount,
     );
@@ -2737,15 +3636,86 @@ class GameController extends ChangeNotifier {
     }
   }
 
-  (int, int) _findOpenCell(RoomId room, {int width = 1, int height = 1}) {
+  bool _isRugItemId(String itemId, {required bool isAppliance}) {
+    if (isAppliance) return false;
+    final iconKey = FurnitureCatalog.byId(itemId)?.iconKey;
+    return iconKey == 'rug' || iconKey == 'play_mat';
+  }
+
+  static const Set<String> _tabletopLampIds = {
+    'table_lamp_peach',
+    'bedside_amber_lamp',
+    'nursery_cloud_lamp',
+    'laundry_glow_lamp',
+  };
+
+  static const Set<String> _supportSurfaceIds = {
+    'cozy_desk',
+    'nightstand_rattan',
+    'prep_counter',
+  };
+
+  bool _isDeskLaptopPair(String aId, String bId) =>
+      (aId == 'cozy_laptop' && bId == 'cozy_desk') ||
+      (aId == 'cozy_desk' && bId == 'cozy_laptop');
+
+  bool _isTabletopSurfacePair(String aId, String bId) =>
+      _isDeskLaptopPair(aId, bId) ||
+      (_tabletopLampIds.contains(aId) && _supportSurfaceIds.contains(bId)) ||
+      (_supportSurfaceIds.contains(aId) && _tabletopLampIds.contains(bId));
+
+  (int, int)? _findOpenSurfaceCell(
+    RoomId room, {
+    required int width,
+    required int height,
+    required String itemId,
+    String? ignoreInstanceId,
+    bool isAppliance = false,
+  }) {
+    for (final surface in _state.placedFurniture) {
+      if (surface.room != room ||
+          !_supportSurfaceIds.contains(surface.itemId)) {
+        continue;
+      }
+      if (!_hasCollision(
+        room,
+        surface.gridX,
+        surface.gridY,
+        width,
+        height,
+        ignoreInstanceId: ignoreInstanceId,
+        itemId: itemId,
+        isAppliance: isAppliance,
+      )) {
+        return (surface.gridX, surface.gridY);
+      }
+    }
+    return null;
+  }
+
+  (int, int)? _findOpenCell(
+    RoomId room, {
+    int width = 1,
+    int height = 1,
+    String? itemId,
+    bool isAppliance = false,
+  }) {
     for (var y = 0; y <= 6 - height; y++) {
       for (var x = 0; x <= 6 - width; x++) {
-        if (!_hasCollision(room, x, y, width, height)) {
+        if (!_hasCollision(
+          room,
+          x,
+          y,
+          width,
+          height,
+          itemId: itemId,
+          isAppliance: isAppliance,
+        )) {
           return (x, y);
         }
       }
     }
-    return (0, 0);
+    return null;
   }
 
   bool _hasCollision(
@@ -2755,9 +3725,22 @@ class GameController extends ChangeNotifier {
     int width,
     int height, {
     String? ignoreInstanceId,
+    String? itemId,
+    bool isAppliance = false,
   }) {
+    // Floor rugs and play mats act as non-blocking under-layers.
+    if (itemId != null && _isRugItemId(itemId, isAppliance: isAppliance)) {
+      return false;
+    }
+
     for (final placed in _state.placedFurniture) {
       if (placed.room != room || placed.instanceId == ignoreInstanceId) {
+        continue;
+      }
+      if (_isRugItemId(placed.itemId, isAppliance: placed.isAppliance)) {
+        continue;
+      }
+      if (itemId != null && _isTabletopSurfacePair(itemId, placed.itemId)) {
         continue;
       }
       final item =
@@ -2774,13 +3757,100 @@ class GameController extends ChangeNotifier {
     return false;
   }
 
+  Map<String, int> _recomputePantryFromStorage(HomeStorageState storage) =>
+      storage.computePantryTotals();
+
   int _computeNeatnessScore(HomeStorageState storage) =>
       HomeStorageState.computeNeatnessScore(
         containers: storage.containers,
         unpackedBag: storage.unpackedBag,
       );
 
+  /// Deducts [ingredients] from [storage] FIFO:
+  /// unpackedBag first -> non-ideal containers -> ideal containers.
+  HomeStorageState _deductIngredientsFifo(
+    HomeStorageState storage,
+    Map<String, int> ingredients,
+  ) {
+    final updatedBag = Map<String, int>.from(storage.unpackedBag);
+    final updatedContainers =
+        List<StorageContainerSlot>.from(storage.containers);
+
+    ingredients.forEach((itemId, needed) {
+      var remaining = needed;
+      if (remaining <= 0) return;
+
+      // 1. Unpacked bag first
+      final bagHave = updatedBag[itemId] ?? 0;
+      if (bagHave > 0) {
+        final take = remaining.clamp(0, bagHave);
+        final left = bagHave - take;
+        if (left <= 0) {
+          updatedBag.remove(itemId);
+        } else {
+          updatedBag[itemId] = left;
+        }
+        remaining -= take;
+      }
+
+      // 2. Non-ideal unlocked containers
+      for (var i = 0; i < updatedContainers.length && remaining > 0; i++) {
+        final c = updatedContainers[i];
+        if (c.isIdealFor(itemId)) continue;
+        final have = c.storedItems[itemId] ?? 0;
+        if (have <= 0) continue;
+        final take = remaining.clamp(0, have);
+        final stored = Map<String, int>.from(c.storedItems);
+        final left = have - take;
+        if (left <= 0) {
+          stored.remove(itemId);
+        } else {
+          stored[itemId] = left;
+        }
+        updatedContainers[i] = c.copyWith(storedItems: stored);
+        remaining -= take;
+      }
+
+      // 3. Ideal containers
+      for (var i = 0; i < updatedContainers.length && remaining > 0; i++) {
+        final c = updatedContainers[i];
+        if (!c.isIdealFor(itemId)) continue;
+        final have = c.storedItems[itemId] ?? 0;
+        if (have <= 0) continue;
+        final take = remaining.clamp(0, have);
+        final stored = Map<String, int>.from(c.storedItems);
+        final left = have - take;
+        if (left <= 0) {
+          stored.remove(itemId);
+        } else {
+          stored[itemId] = left;
+        }
+        updatedContainers[i] = c.copyWith(storedItems: stored);
+        remaining -= take;
+      }
+    });
+
+    final base = storage.copyWith(
+      containers: updatedContainers,
+      unpackedBag: updatedBag,
+    );
+    return base.copyWith(neatnessScore: _computeNeatnessScore(base));
+  }
+
+  List<ChatMessage> _appendMessage(List<ChatMessage> current, ChatMessage msg) {
+    final next = [...current, msg];
+    if (next.length <= _maxMessages) return next;
+    return next.sublist(next.length - _maxMessages);
+  }
+
+  List<FamilyMemory> _appendMemory(List<FamilyMemory> current, FamilyMemory mem) {
+    final next = [...current, mem];
+    if (next.length <= _maxMemories) return next;
+    return next.sublist(next.length - _maxMemories);
+  }
+
   void _grantRestockBonus() {
+    if (!_state.storage.restockRewardEligible) return;
     _grantXp(25);
     _earnCash(
       80,
@@ -2792,6 +3862,7 @@ class GameController extends ChangeNotifier {
     final nextStorage = storage.copyWith(
       restocksCompleted: storage.restocksCompleted + 1,
       unlockedRestockMemory: true,
+      restockRewardEligible: false,
     );
     if (unlockMemory) {
       final memory = FamilyMemory(
@@ -2806,7 +3877,7 @@ class GameController extends ChangeNotifier {
       _state = _state.copyWith(
         storage: nextStorage,
         phone: _state.phone.copyWith(
-          memories: [..._state.phone.memories, memory],
+          memories: _appendMemory(_state.phone.memories, memory),
         ),
       );
     } else {
@@ -2817,7 +3888,7 @@ class GameController extends ChangeNotifier {
   }
 
   String _nextId(String prefix) {
-    final ts = DateTime.now().microsecondsSinceEpoch;
+    final ts = _clock().microsecondsSinceEpoch;
     return '${prefix}_${_state.day}_${ts}_${_idCounter++}';
   }
 

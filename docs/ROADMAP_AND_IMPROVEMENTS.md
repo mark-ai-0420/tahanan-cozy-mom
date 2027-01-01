@@ -2,6 +2,13 @@
 
 This backlog captures prioritized improvements grouped by milestone so future updates stay focused, cozy, and high-impact.
 
+> **Completed in `v5.0.0` (moved to [CHANGELOG.md](CHANGELOG.md) & [FEATURES_IMPLEMENTED.md](FEATURES_IMPLEMENTED.md)):**
+> - **76 / 76 AI watercolor upgrade** for grocery sheets 12–14 (+ rounded baby spinach) — zero fallback sprites remain.
+> - **7 new ASMR & ambient WAV clips** (`ambient_rain`, `ambient_birds`, `ambient_crickets`, `fridge_pop`, `egg_roll`, `paper_stamp`, `wood_thud`) + 4-voice SFX pool & ambient loop channel.
+> - **Duplicate docked close (`×`) removal** via `isDocked: true` across all 7 right-pane docked screens.
+> - **Desktop Companion above-the-fold `Quick Shortcuts`** at `1280×800`.
+> - **Weather & Cozy Rain Mode** (`sunny`, `breezy`, `rainy`, capiz droplets, balcony ripples, rain ambience, auto-watered balcony plants).
+
 ---
 
 ## Priority Legend
@@ -11,22 +18,19 @@ This backlog captures prioritized improvements grouped by milestone so future up
 
 ---
 
-## `v4.1` — Feedback Polish & Tactile Feel
+## `v5.1` — Tactile Feel & Release Metadata
 
-Focus: act on first-round MacBook & Android tester feedback and smooth rough edges noticed during QA.
+Focus: act on post-v5.0 MacBook & Android tester feedback and align release packaging metadata.
 
 | Priority | Item | Details / Target Files |
 | :-: | :--- | :--- |
-| P1 | **Remove Duplicate Docked Close (`×`) Button** | On desktop split view (`>= 840px`), docked `PhoneScreen` and `LaptopScreen` display their own inner `×` directly beneath the outer `Back to Companion` `×` button. Pass an optional `showCloseButton: false` flag when embedded in `_buildDesktopRightPane`. (`lib/screens/phone_screen.dart`, `lib/screens/laptop_screen.dart`, `lib/screens/home_screen.dart`) |
-| P1 | **Drag-and-Drop Fridge & Pantry Restocking** | Complement tap-to-stock with smooth `Draggable` / `DragTarget` gestures so players can physically slide eggs into the rolling egg dispenser or produce into crisper bins with subtle spring snap feedback. |
-| P1 | **Richer ASMR & Household Sound Cues** | Add soft synthesized WAV cues for fridge door pop, glass jar *clink*, water sprinkling, broom swish, and gentle wooden furniture placement tick while staying 100% offline. (`assets/audio/`, `lib/audio/cozy_audio_service.dart`) |
-| P1 | **Desktop Companion Shortcut Visibility** | Tighten vertical spacing inside `CozyDeskCompanionPanel` so Quick Shortcuts sit comfortably above the fold at `1280×800` without needing to scroll. (`lib/widgets/cozy_focus_companion.dart`) |
-| P1 | **Release Version Sync** | Align `pubspec.yaml` `version:` (`1.0.0+1` → `4.1.0+2`) so Android `versionName` / `versionCode` and GitHub Releases match milestone docs. |
-| P2 | **Optional Watercolor Upgrade for Grocery Sheets 12–14** | Once `generate_image` quota resets after its 5h cooldown, optionally upgrade the 18 matching pastel storybook grocery sprites (`broccoli`, `mango`, `spinach`, `chicken`, `eggs`, `pork`, `fish`, `beef`, `salmon`, `shrimp`, `tuna`, `milk`, `rice`, `oats`, `cocoa`, `pasta`, `sampalok_mix`, `detergent`) to AI-generated watercolor sheets and re-slice with `slice_assets.py`. |
+| P1 | **Drag-and-Drop Fridge & Pantry Restocking** | Complement tap-to-stock, `Place all ×N`, and staggered Auto-Sort with smooth `Draggable` / `DragTarget` gestures so players can physically drag eggs into the rolling egg dispenser or produce into crisper bins with spring snap feedback. (`lib/screens/fridge_restock_screen.dart`) |
+| P1 | **Release Version Sync** | Align `pubspec.yaml` `version:` (`1.0.0+1` → `5.1.0+2`) so Android `versionName` / `versionCode` and GitHub Releases match milestone docs. |
+| P2 | **Expanded Storage Quick Search & Filter** | Build on `DecorShopSheet`'s `FurnitureCategory` chips and `GroceryScreen`'s `On List` filter by adding lightweight chips (*All*, *Unplaced*, *Lamps*, *Plants*) and quick search inside fridge/pantry storage. |
 
 ---
 
-## `v4.2` — Deeper Warmth & Visual Storytelling
+## `v5.2` — Deeper Warmth & Visual Storytelling
 
 Focus: reward repeat check-ins with charming visual progression and more personalization.
 
@@ -36,11 +40,10 @@ Focus: reward repeat check-ins with charming visual progression and more persona
 | P2 | **Plant Growth Stages** | Track watering streaks for `monstera_pot`, `malunggay_pot`, `kalamansi_pot`, and `balcony_herb_garden` (Sprout → Leafy → Blooming/Fruiting) with harvestable bonus herbs & kalamansi. |
 | P2 | **Expanded Filipino Outfits & Hairstyles** | Add more Mom *daster*/cardigan swatches (*Sampaguita White*, *Ube Cream*, *Mango Sorbet*, *Terracotta Floral*), headband/ponytail styles, and cozy outfit options for Milo and Paolo. |
 | P2 | **More Wallpapers, Floorings & Wall Decor** | Add *Solihiya* cane accent walls, *Vigan* heritage tile flooring, *capiz* wall clocks, framed family photos, and woven wall fans (*abaniko*). |
-| P2 | **Quick Search & Filter in Storage / Decor** | Add lightweight filter chips (*All*, *Unplaced*, *Lamps*, *Plants*) so expanding collections stay effortless to browse. |
 
 ---
 
-## `v5.0` — Seasonal Filipino Events & Growing Family
+## `v5.3` — Seasonal Filipino Events & Growing Family
 
 Focus: celebrate beloved Filipino family traditions and give long-term saves heartfelt milestones.
 
@@ -51,7 +54,6 @@ Focus: celebrate beloved Filipino family traditions and give long-term saves hea
 | P3 | **Barangay *Fiesta* Events** | Pastel *banderitas* bunting across the balcony and *Palengke*, bonus market deals, celebratory *Pancit* & *Leche Flan* requests, and friendly visits from **Lola Ising**, **Ate Tess**, and **Tita Nene**. |
 | P3 | **Toddler Growing Stages** | Gentle progression milestones for Milo (Baby → Curious Toddler → Preschooler) introducing new phrases, drawings pinned to the fridge, toy interactions, and *baon* school-prep quests. |
 | P3 | **Neighbor House Visits** | Take a short stroll from the *Palengke* path to visit **Ate Tess's** garden patio or **Lola Ising's** heritage kitchen for gift exchanges and recipe tips. |
-| P3 | **Weather & Cozy Rain Mode** | Soft animated rain droplets on the *capiz* window paired with optional muted rain ambience—especially cozy alongside **Zen Focus Mode** and warm *Champorado*. |
 
 ---
 

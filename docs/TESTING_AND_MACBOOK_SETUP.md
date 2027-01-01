@@ -92,31 +92,31 @@ Prefer a visual interface instead of Terminal scripts?
 
 Take 5–10 minutes to explore and jot down anything that feels confusing, buggy, or extra delightful:
 
-### 1. Visuals & Cozy Vibe
-- [ ] Do the watercolor furniture, appliance, plant, and grocery sprites look crisp with **zero white boxes** or awkward cropping on warm wood/cream backgrounds?
-- [ ] Are Maya, Milo, and Paolo easy to read and adorable during morning sunlight, golden sunset, and lamp-lit nighttime?
+### 1. Visuals, Weather & Cozy Vibe (`v5.0.0`)
+- [ ] Do all **76 / 76 AI watercolor** furniture, appliance, plant, and grocery sprites look crisp with **zero white boxes** or awkward cropping on warm wood/cream backgrounds?
+- [ ] Are Maya, Milo, and Paolo easy to read during morning sunlight, golden sunset, and lamp-lit nighttime (including the ceiling pendant canopy sway and porch bulb glow)?
+- [ ] Toggle **Cycle Weather** in **Settings** (`sunny`, `breezy`, `rainy`) and confirm rain droplets on the *capiz* window plus matching ambient birds/crickets/rain loops.
 - [ ] Does toggling a lamp off leave that corner darker at night while other lit lamps stay warm?
-- [ ] Is the background Rhodes/marimba music pleasant and easy to mute in **Settings**?
+- [ ] Are BGM, ambient sounds, and SFX pleasant and easy to toggle in **Settings**?
 
 ### 2. Restocking Flow (TikTok ASMR Fridge / Freezer / Pantry)
-- [ ] On Day 1, open the unpacked starter bag (`eggs`, `malunggay`, `milk`, `mango`) and stock items into containers—does it feel satisfying and obvious what to tap?
-- [ ] Can you freely place items anywhere (even unconventional spots) AND spot the **"Perfect Chill!"** reward when putting items in their ideal container?
+- [ ] On Day 1, open the unpacked starter bag (`eggs`, `sayote`, `malunggay`, `mango`, `milk`) and stock items into containers—try `Place all ×N`, the rolling 10-slot egg tray, and staggered `Auto-Sort` / `Tidy Misplaced ✨`.
+- [ ] Can you freely place items anywhere (even unconventional spots, with a gentle amber nudge) AND spot the **"Perfect Chill!"** reward when putting items in their ideal container?
 - [ ] After buying groceries at the *Palengke* (or getting Paolo's 5:00 PM delivery), do items show up both for **cooking** and inside the **unpacked bag**?
 - [ ] Does emptying the unpacked bag award the Restock Bonus (`+₱80` & `+25 XP`) and unlock the keepsake memory?
 
-### 3. Home Decor & Owned Inventory Placement
-- [ ] Buy a piece of furniture or appliance—does the **Live Preview** appear in the room before buying?
-- [ ] Store an owned item and re-place it from your owned inventory—can you move, rotate, and see it persist after reloading the app/browser?
-- [ ] Switch between Living Room, Kitchen, and Bedroom and confirm items stay in their proper rooms.
+### 3. Home Decor, Owned Inventory & Budget Apps
+- [ ] Buy a piece of furniture or appliance—does **Live Preview** appear before buying, and do `50% Trade-In` pills show when upgrading from `twin_tub_washer` or `stick_vacuum`?
+- [ ] Store an owned item and re-place/rotate/move it between rooms, confirming it persists after reloading the app/browser.
+- [ ] Test the **Laptop / Paper Notebook** (`Safe to Spend`, animated *alkansya* deposit/withdraw, `PAID` rubber stamp sound & animation, one-time **TahananOS** boot splash on buying `cozy_laptop`).
+- [ ] Tap a **Polaroid** in Phone → Album to open the lightbox dialog.
 
 ### 4. Pacing Modes & Daily Flow
-- [ ] Try **Playable Days**: pause, `1x`/`2x` speed, cook a meal, serve Milo, pack Paolo's *baon*, and end a day to inspect the Day Summary.
-- [ ] Switch to **Cozy Check-In** in **Settings → Daily Pace**: confirm the `Live · Next` skip chip appears and check how the *Welcome Back* recap feels when returning later.
-- [ ] Take a trip to the walkable **Palengke** and **Appliance Store**—is the travel screen cozy and walking between stalls smooth?
+- [ ] Try **Playable Days** (`~6 min/day at 1×`): pause, `1× / 2× / 3×` speed cycle, cook a dish (try `Serve Family Dinner`, `Eat`, or `Date Night`), pack Paolo's *baon*, and end a day to inspect the Day Summary (`xpEarnedToday` + payday envelope preview).
+- [ ] Switch to **Cozy Check-In** in **Settings → Daily Pace**: confirm the `Live`/`Freeze` + `Sync Now` chips appear and check the *Welcome Back* recap when returning later.
+- [ ] Take a trip to the walkable **Palengke** (`eggs` in `Suki Pantry Racks`) and **Appliance Store**—confirm smooth aisle pathfinding and left-pane-scoped toasts.
 
 ### 5. MacBook vs. Phone Layout
-- [ ] **MacBook wide view (`>= 840px`)**: Does the side-by-side Desk Companion look balanced? Are tabs easy to reach while Phone, Notes, or Decor are docked on the right?
-- [ ] **Zen Focus Mode**: Toggle the headphones icon, start/claim a quick Pomodoro timer, and check if `Focus: 1` saves after a refresh.
-- [ ] **Android Phone portrait (`412×915` or emulator)**: Any clipped labels, cramped buttons, or text overflow?
-
-*(Bonus note: we already plan to clean up the tiny duplicate inner `×` button shown under `Back to Companion` on docked Phone/Notes panels in `v4.1`!)*
+- [ ] **MacBook wide view (`>= 840px`)**: Confirm **clean single headers** (no duplicate `×` buttons!) when all 7 docked right-pane screens open, and verify `Quick Shortcuts` fit above the fold at `1280×800`.
+- [ ] **Zen Focus Mode**: Toggle the headphones icon, start a Pomodoro (`15 / 25 / 45m`), verify `Claim` gates at `>= 50%` elapsed (`4/day` cap), and confirm `Focus: 1` persists after refresh.
+- [ ] **Android Phone portrait (`412×915` or emulator)**: Any clipped labels, cramped buttons, or text overflow? Confirm `Move Into Tahanan` is reachable above the fold on small screens.
